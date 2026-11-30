@@ -66,7 +66,55 @@ def _read_directory(
     """Read one directory without following its final-component symlink."""
     issues: list[DiscoveryIssue] = []
     children: list[tuple[Path, tuple[int, int]]] = []
-    entries: list[os.DirEntry[str]]
+
+    def classify_entries(iterator) -> bool:
+        # Keep the scandir iterator and, on POSIX, its directory descriptor open
+        # while querying DirEntry metadata. DirEntry methods from fd-backed
+        # iterators require that descriptor to remain valid.
+        entries = sorted(iterator, key=lambda item: item.name)
+        if any(entry.name == "SKILL.md" for entry in entries):
+            return True
+
+        for entry in entries:
+            child = path / entry.name
+            try:
+                if entry.is_symlink():
+                    # Stat the link target only to distinguish a directory link;
+                    # never enumerate or open the linked directory.
+                    try:
+                        is_directory_link = entry.is_dir(follow_symlinks=True)
+                    except OSError:
+                        issues.append(DiscoveryIssue(
+                            "DISCOVERY_SYMLINK_UNRESOLVED",
+                            _relative_path(child, root),
+                            "A symbolic-link target could not be classified; discovery did not follow it.",
+                        ))
+                        continue
+                    if is_directory_link:
+                        issues.append(DiscoveryIssue(
+                            "DISCOVERY_SYMLINK_DIRECTORY",
+                            _relative_path(child, root),
+                            "A symbolic-link directory was skipped; discovery never follows directory symlinks.",
+                        ))
+                    continue
+
+                if entry.is_dir(follow_symlinks=False):
+                    metadata = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISDIR(metadata.st_mode):
+                        issues.append(DiscoveryIssue(
+                            "DISCOVERY_ENTRY_CHANGED",
+                            _relative_path(child, root),
+                            "A directory entry changed type during discovery.",
+                        ))
+                        continue
+                    children.append((child, _identity(metadata)))
+            except OSError:
+                issues.append(DiscoveryIssue(
+                    "DISCOVERY_ENTRY_UNREADABLE",
+                    _relative_path(child, root),
+                    "A directory entry could not be inspected safely.",
+                ))
+        return False
 
     if os.name != "nt" and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"):
         descriptor = os.open(
@@ -78,70 +126,24 @@ def _read_directory(
             if not stat.S_ISDIR(opened.st_mode) or _identity(opened) != expected_identity:
                 raise OSError("directory identity changed during discovery")
             with os.scandir(descriptor) as iterator:
-                entries = sorted(iterator, key=lambda item: item.name)
+                is_package = classify_entries(iterator)
         finally:
             os.close(descriptor)
-    else:
-        before = os.lstat(path)
-        if stat.S_ISLNK(before.st_mode) or not stat.S_ISDIR(before.st_mode):
-            raise OSError("directory type changed during discovery")
-        if _identity(before) != expected_identity:
-            raise OSError("directory identity changed during discovery")
-        with os.scandir(path) as iterator:
-            entries = sorted(iterator, key=lambda item: item.name)
-        after = os.lstat(path)
-        if stat.S_ISLNK(after.st_mode) or not stat.S_ISDIR(after.st_mode):
-            raise OSError("directory type changed during discovery")
-        if not _same_identity(before, after):
-            raise OSError("directory identity changed during discovery")
+        return is_package, children, issues
 
-    # A package owns its descendants as resources. Do not treat nested
-    # subdirectories as separate packages once this directory has SKILL.md.
-    if any(entry.name == "SKILL.md" for entry in entries):
-        return True, [], issues
-
-    for entry in entries:
-        child = path / entry.name
-        try:
-            if entry.is_symlink():
-                # Stat the link target only to distinguish a directory link;
-                # never enumerate or open the linked directory.
-                try:
-                    is_directory_link = entry.is_dir(follow_symlinks=True)
-                except OSError:
-                    issues.append(DiscoveryIssue(
-                        "DISCOVERY_SYMLINK_UNRESOLVED",
-                        _relative_path(child, root),
-                        "A symbolic-link target could not be classified; discovery did not follow it.",
-                    ))
-                    continue
-                if is_directory_link:
-                    issues.append(DiscoveryIssue(
-                        "DISCOVERY_SYMLINK_DIRECTORY",
-                        _relative_path(child, root),
-                        "A symbolic-link directory was skipped; discovery never follows directory symlinks.",
-                    ))
-                continue
-
-            if entry.is_dir(follow_symlinks=False):
-                metadata = entry.stat(follow_symlinks=False)
-                if not stat.S_ISDIR(metadata.st_mode):
-                    issues.append(DiscoveryIssue(
-                        "DISCOVERY_ENTRY_CHANGED",
-                        _relative_path(child, root),
-                        "A directory entry changed type during discovery.",
-                    ))
-                    continue
-                children.append((child, _identity(metadata)))
-        except OSError:
-            issues.append(DiscoveryIssue(
-                "DISCOVERY_ENTRY_UNREADABLE",
-                _relative_path(child, root),
-                "A directory entry could not be inspected safely.",
-            ))
-
-    return False, children, issues
-
+    before = os.lstat(path)
+    if stat.S_ISLNK(before.st_mode) or not stat.S_ISDIR(before.st_mode):
+        raise OSError("directory type changed during discovery")
+    if _identity(before) != expected_identity:
+        raise OSError("directory identity changed during discovery")
+    with os.scandir(path) as iterator:
+        is_package = classify_entries(iterator)
+    after = os.lstat(path)
+    if stat.S_ISLNK(after.st_mode) or not stat.S_ISDIR(after.st_mode):
+        raise OSError("directory type changed during discovery")
+    if not _same_identity(before, after):
+        raise OSError("directory identity changed during discovery")
+    return is_package, children, issues
 
 def discover_skill_packages(
     root: str | Path,
