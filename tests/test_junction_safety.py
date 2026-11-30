@@ -172,6 +172,7 @@ def test_approval_rejects_junction_added_during_staging_before_publish(
     def add_junction_before_copy(src, dst, *args, **kwargs):
         nonlocal injected
         if Path(src).resolve() == target.resolve() and not injected:
+            assert kwargs.get("symlinks") is True
             late_directory = target / junction_name
             late_directory.mkdir()
             (late_directory / "outside.md").write_text(
@@ -179,7 +180,6 @@ def test_approval_rejects_junction_added_during_staging_before_publish(
                 encoding="utf-8",
             )
             injected = True
-        assert kwargs.get("symlinks") is True
         return real_copytree(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(
