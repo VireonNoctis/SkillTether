@@ -99,8 +99,11 @@ def _read_directory(
                     continue
 
                 if entry.is_dir(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
-                    if not stat.S_ISDIR(metadata.st_mode):
+                    # Use the same path-based, no-follow metadata API as the
+                    # Windows traversal fallback. DirEntry.stat() and lstat()
+                    # can expose inconsistent file IDs on some Windows runners.
+                    metadata = os.lstat(child)
+                    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
                         issues.append(DiscoveryIssue(
                             "DISCOVERY_ENTRY_CHANGED",
                             _relative_path(child, root),
