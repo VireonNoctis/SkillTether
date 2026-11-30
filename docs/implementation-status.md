@@ -46,7 +46,7 @@ This page describes the repository implementation, not the entire long-term Skil
 
 ## Verification and CI
 
-PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [GitHub Actions run 45995090335](https://github.com/VireonNoctis/SkillTether/actions/runs/45995090335) on 2026-11-27. The subsequent documentation/schema-description head `22775ff214b92e07ee65a4b434d2e51f644a3752` also passed [CI run 45995954987](https://github.com/VireonNoctis/SkillTether/actions/runs/45995954987). All six Python 3.13/3.14 × Ubuntu/macOS/Windows jobs and pinned `skills-ref@v0.0.1` reference conformance passed. Test counts: 396 passed on each Ubuntu job; 395 passed / 1 filesystem-dependent skip on each macOS job; 391 passed / 5 platform-specific skips on each Windows job. Aggregate coverage was 87% Ubuntu/macOS and 86% Windows; Linux's 80% coverage floor passed. Repository health [run 45995955018](https://github.com/VireonNoctis/SkillTether/actions/runs/45995955018) also passed. These results apply to the open PR branch, not the default branch. The separate `feat/recursive-package-validation-20261130` continuation adds bounded recursive discovery and its batch-report contract; the latest code-head verification and the later docs-inclusive verification are recorded below.
+PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [GitHub Actions run 45995090335](https://github.com/VireonNoctis/SkillTether/actions/runs/45995090335) on 2026-11-27. The subsequent documentation/schema-description head `22775ff214b92e07ee65a4b434d2e51f644a3752` also passed [CI run 45995954987](https://github.com/VireonNoctis/SkillTether/actions/runs/45995954987). All six Python 3.13/3.14 × Ubuntu/macOS/Windows jobs and pinned `skills-ref@v0.0.1` reference conformance passed. Test counts: 396 passed on each Ubuntu job; 395 passed / 1 filesystem-dependent skip on each macOS job; 391 passed / 5 platform-specific skips on each Windows job. Aggregate coverage was 87% Ubuntu/macOS and 86% Windows; Linux's 80% coverage floor passed. Repository health [run 45995955018](https://github.com/VireonNoctis/SkillTether/actions/runs/45995955018) also passed. These results apply to the open PR branch, not the default branch. The separate `feat/recursive-package-validation-20261130` continuation adds bounded recursive discovery and its batch-report contract; the latest code-head and docs-inclusive verifications are recorded below.
 
 
 ### CLI diagnostics and exit thresholds
@@ -84,3 +84,8 @@ The latest code head `600db32075fce8b13cc135e96fefd6e89e023666` passed [GitHub A
 - **Specification conformance:** the pinned `skills-ref@v0.0.1` reference-conformance job passed. The CLI remains usable without the reference tool at runtime.
 
 These results apply to the open PR #9 code head, not the default branch. The documentation-only synchronization after this code head is separately CI-verified before merge. PR #9 is stacked on PR #8, and neither PR has been merged by this work.
+
+
+## Final PR-head documentation verification (2026-11-30)
+
+The final documentation-inclusive PR #9 head `8fda7a3c183b7b14b6a77020b8632c09ba24abc9` passed [GitHub Actions run #1019](https://github.com/VireonNoctis/SkillTether/actions/runs/46389670485), including all six Python/OS test jobs and pinned reference conformance. The preceding code head `600db32075fce8b13cc135e96fefd6e89e023666` passed run #1018 with the same test and coverage counts. See [the readiness audit](readiness-audit.md) for per-platform evidence and explicit remaining gaps.
