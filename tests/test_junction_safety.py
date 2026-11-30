@@ -124,3 +124,82 @@ def test_secret_scan_marks_junction_inventory_incomplete(
     assert status == 2
     assert any(item["code"] == "SECRET_SCAN_INCOMPLETE" for item in findings)
     assert not any(item["code"] == "SECRET_PROVIDER_TOKEN" for item in findings)
+
+
+def test_approval_rejects_junction_added_during_staging_before_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    import shutil
+
+    import yaml
+
+    from skilltether.compare import compare_packages
+    from skilltether.models import InvariantManifest
+    from skilltether.report import write_json_report
+
+    source = make_skill(tmp_path / "source" / "sample-skill")
+    target = make_skill(tmp_path / "candidate" / "sample-skill")
+    output = tmp_path / "approved" / "sample-skill"
+    manifest = InvariantManifest(
+        source_locale="en",
+        target_locale="fr",
+        manifest_reviewed=True,
+        manifest_reviewer="junction-race-reviewer",
+    )
+    manifest_path = tmp_path / "review" / "invariants.yaml"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(
+        yaml.safe_dump(
+            manifest.model_dump(mode="json", exclude_none=True),
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "review" / "report.json"
+    report = compare_packages(source, target, manifest, target_locale="fr")
+    assert report.structural_status == "pass"
+    write_json_report(report, report_path)
+
+    junction_name = "late-junction"
+    monkeypatch.setattr(
+        analysis,
+        "_is_directory_junction",
+        lambda path: Path(path).name == junction_name,
+    )
+    real_copytree = shutil.copytree
+    injected = False
+
+    def add_junction_before_copy(src, dst, *args, **kwargs):
+        nonlocal injected
+        if Path(src).resolve() == target.resolve() and not injected:
+            late_directory = target / junction_name
+            late_directory.mkdir()
+            (late_directory / "outside.md").write_text(
+                "A late-arriving junction resource must not be published.",
+                encoding="utf-8",
+            )
+            injected = True
+        assert kwargs.get("symlinks") is True
+        return real_copytree(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "skilltether.cli.shutil.copytree",
+        add_junction_before_copy,
+    )
+
+    status = main([
+        "approve", str(source), str(target),
+        "--report", str(report_path),
+        "--output", str(output),
+        "--invariants", str(manifest_path),
+    ])
+
+    error = capsys.readouterr().err
+    assert status == 2
+    assert injected
+    assert "Approved output fingerprint mismatch" in error
+    assert "JUNCTION_NOT_ALLOWED" in error
+    assert not output.exists()
+    assert (target / junction_name / "outside.md").read_text(encoding="utf-8") == (
+        "A late-arriving junction resource must not be published."
+    )
