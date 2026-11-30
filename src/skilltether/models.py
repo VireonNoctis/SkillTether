@@ -257,6 +257,77 @@ class ComparisonReport(StrictModel):
         kwargs.setdefault("generated_at", datetime.now(timezone.utc).isoformat())
         return cls(**kwargs)
 
+
+class ValidationDiscoveryIssue(StrictModel):
+    """Location-only diagnostic from bounded multi-package discovery."""
+
+    code: str = Field(min_length=1, max_length=100)
+    path: str = Field(min_length=1, max_length=1024)
+    message: str = Field(min_length=1, max_length=1000)
+
+
+class ValidationDiscoveryStatus(StrictModel):
+    complete: bool
+    directories_scanned: int = Field(ge=0)
+    issues: list[ValidationDiscoveryIssue] = Field(default_factory=list)
+
+
+class ValidationPackageResult(StrictModel):
+    path: str = Field(min_length=1, max_length=1024)
+    status: Literal["pass", "fail", "error"]
+    findings: list[Finding] = Field(default_factory=list)
+    error: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def error_state_is_explicit(self) -> "ValidationPackageResult":
+        if self.status == "error" and not (self.error and self.error.strip()):
+            raise ValueError("an error package result requires a non-empty error description")
+        if self.status != "error" and self.error is not None:
+            raise ValueError("only an error package result may include an error description")
+        return self
+
+
+class ValidationBatchSummary(StrictModel):
+    packages_discovered: int = Field(ge=0)
+    packages_validated: int = Field(ge=0)
+    passed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    errors: int = Field(ge=0)
+    findings: int = Field(ge=0)
+    exit_code: Literal[0, 1, 2]
+
+    @model_validator(mode="after")
+    def package_counts_are_consistent(self) -> "ValidationBatchSummary":
+        if self.packages_validated != self.passed + self.failed:
+            raise ValueError("packages_validated must equal passed plus failed")
+        if self.packages_discovered != self.packages_validated + self.errors:
+            raise ValueError("packages_discovered must equal validated plus errors")
+        if self.errors and self.exit_code != 2:
+            raise ValueError("package errors require exit_code 2")
+        if self.exit_code == 0 and self.failed:
+            raise ValueError("failed packages require a non-zero exit code")
+        if self.exit_code == 1 and (self.errors or not self.failed):
+            raise ValueError("exit_code 1 requires failed packages and no package errors")
+        return self
+
+
+class ValidationBatchReport(StrictModel):
+    """Versioned JSON result for recursive package validation."""
+
+    report_version: Literal["1.0"] = "1.0"
+    root: Literal["."] = "."
+    discovery: ValidationDiscoveryStatus
+    packages: list[ValidationPackageResult] = Field(default_factory=list)
+    summary: ValidationBatchSummary
+
+    @model_validator(mode="after")
+    def report_counts_match_packages(self) -> "ValidationBatchReport":
+        if self.summary.packages_discovered != len(self.packages):
+            raise ValueError("summary package count must match the package result list")
+        if self.summary.findings != sum(len(item.findings) for item in self.packages):
+            raise ValueError("summary finding count must match package findings")
+        return self
+
 _HEURISTIC_CODES = {
     "CONTENT_OMITTED", "CONTENT_ADDED", "LINE_CHANGED",
     "INVARIANT_TARGET_CONTEXT_UNCERTAIN", "INVARIANT_NEGATION_UNCERTAIN",
