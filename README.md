@@ -45,6 +45,8 @@ pytest
 
 ### 1. Validate and audit the source package
 
+![Bounded recursive validation flow](docs/assets/recursive-validation-flow.svg)
+
 ~~~sh
 skilltether validate ./skills/my-skill
 skilltether scan-secrets ./skills/my-skill
@@ -53,6 +55,15 @@ skilltether scan-secrets ./skills/my-skill
 Run the local credential-indicator scan before choosing a remote translation provider. It does not send data anywhere; it reports file/line locations and redacted rule explanations only. For a strict translation gate, pass `--scan-secrets` to `translate`; it scans the exact source snapshot and blocks before the provider or any output writes.
 
 The package directory basename must match the `name` field in `SKILL.md`. Inspection is read-only; scripts and external URLs are not executed or fetched.
+
+For a workspace containing multiple skill packages, validate the collection in one bounded pass:
+
+~~~sh
+skilltether validate ./skills --recursive
+skilltether validate ./skills --recursive --scan-secrets --json
+~~~
+
+Recursive mode stops at each package's first `SKILL.md`, never follows directory symlinks, and is bounded to 12 directory levels, 10,000 directories, and 1,000 packages. An unreadable path, skipped directory symlink, exceeded limit, or collection with no `SKILL.md` returns exit status 2; a finding at the configured `--fail-on` threshold returns 1. The recursive JSON batch contract is [versioned and schema-validated](schemas/validation-batch-report.schema.json). Single-package `validate --json` retains its findings-array shape.
 
 ### 2. Draft an invariant manifest
 
@@ -149,7 +160,7 @@ Use the same key with `review` and `approve` for a signed report. HMAC detects r
 
 | Command | Purpose |
 |---|---|
-| `skilltether validate PACKAGE [--fail-on SEVERITY] [--scan-secrets]` | Validate a package; optionally include local credential-indicator checks |
+| `skilltether validate PACKAGE [--recursive] [--json] [--fail-on SEVERITY] [--scan-secrets]` | Validate one package or a bounded collection of nested skills |
 | `skilltether scan-secrets PACKAGE [--json]` | Scan readable UTF-8 package resources for common credential indicators; values are omitted |
 | `skilltether doctor [--json]` | Diagnose Python compatibility, locale registry snapshot, and optional local parser availability |
 | `skilltether init-manifest SOURCE --out FILE` | Generate unreviewed invariant candidates |
@@ -192,6 +203,7 @@ GitHub Actions tests the suite on **Python 3.13 and 3.14 × Ubuntu, macOS, and W
 ## Documentation
 
 - [Quick start and CLI workflow](docs/usage.md)
+- [Recursive validation report schema](schemas/validation-batch-report.schema.json)
 - [Invariant manifest guidance](docs/invariants.md)
 - [Review evidence and approval gates](docs/review-audit.md)
 - [Specification boundary and reference-validator check](docs/spec-compatibility.md)
