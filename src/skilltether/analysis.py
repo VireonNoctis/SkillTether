@@ -100,13 +100,21 @@ def package_fingerprint(files: dict[str, FileFingerprint]) -> str:
     return digest.hexdigest()
 
 
+def _is_directory_junction(path: str | Path) -> bool:
+    """Detect Windows directory junctions without treating them as ordinary directories."""
+    isjunction = getattr(os.path, "isjunction", None)
+    return bool(isjunction and isjunction(path))
+
+
 def normalize_package_root(root: str | Path) -> Path:
-    """Resolve a package directory while rejecting a symlink at the root itself."""
+    """Resolve a package directory while rejecting a symlink or junction at the root."""
     requested = Path(root).expanduser()
     lexical = Path(os.path.abspath(requested))
     root_stat = lexical.lstat()
     if stat.S_ISLNK(root_stat.st_mode):
         raise ValueError("Package root must not be a symbolic link")
+    if _is_directory_junction(lexical):
+        raise ValueError("Package root must not be a directory junction")
     resolved = lexical.resolve(strict=True)
     if not resolved.is_dir():
         raise ValueError(f"Package root is not a directory: {resolved}")
@@ -181,6 +189,16 @@ def inspect_package(root: str | Path) -> tuple[dict[str, FileFingerprint], list,
                     "Symbolic links can escape the package boundary or change between inspection and export.",
                     path=item.relative_to(root_path).as_posix(),
                     proposed_change="Replace the symlink with a regular in-package resource.",
+                ))
+            elif _is_directory_junction(item):
+                findings.append(new_finding(
+                    "JUNCTION_NOT_ALLOWED", "critical", "package_integrity",
+                    "Package contains a Windows directory junction.",
+                    "Directory junctions can redirect traversal outside the package boundary and must not be treated as ordinary package directories.",
+                    path=item.relative_to(root_path).as_posix(),
+                    proposed_change="Replace the junction with a regular in-package directory.",
+                    analysis_method="deterministic",
+                    uncertainty="none",
                 ))
             else:
                 safe_dirs.append(dirname)
