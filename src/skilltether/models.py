@@ -326,6 +326,27 @@ class ValidationBatchReport(StrictModel):
             raise ValueError("summary package count must match the package result list")
         if self.summary.findings != sum(len(item.findings) for item in self.packages):
             raise ValueError("summary finding count must match package findings")
+
+        package_counts = {
+            status: sum(item.status == status for item in self.packages)
+            for status in ("pass", "fail", "error")
+        }
+        if self.summary.passed != package_counts["pass"]:
+            raise ValueError("summary passed count must match package statuses")
+        if self.summary.failed != package_counts["fail"]:
+            raise ValueError("summary failed count must match package statuses")
+        if self.summary.errors != package_counts["error"]:
+            raise ValueError("summary error count must match package statuses")
+
+        expected_exit_code = (
+            2
+            if not self.discovery.complete or self.summary.errors or not self.packages
+            else 1
+            if self.summary.failed
+            else 0
+        )
+        if self.summary.exit_code != expected_exit_code:
+            raise ValueError("summary exit code must match package results and discovery completeness")
         return self
 
 _HEURISTIC_CODES = {

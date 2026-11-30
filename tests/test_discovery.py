@@ -527,3 +527,97 @@ def test_directory_junction_is_never_followed(
     assert not is_package
     assert children == []
     assert [item.code for item in issues] == ["DISCOVERY_JUNCTION_DIRECTORY"]
+
+
+def _valid_batch_report_payload() -> dict:
+    return {
+        "report_version": "1.0",
+        "root": ".",
+        "discovery": {
+            "complete": True,
+            "directories_scanned": 1,
+            "issues": [],
+        },
+        "packages": [
+            {
+                "path": "skill-a",
+                "status": "pass",
+                "findings": [],
+                "error": None,
+            }
+        ],
+        "summary": {
+            "packages_discovered": 1,
+            "packages_validated": 1,
+            "passed": 1,
+            "failed": 0,
+            "errors": 0,
+            "findings": 0,
+            "exit_code": 0,
+        },
+    }
+
+
+def test_batch_report_rejects_counts_that_do_not_match_package_statuses() -> None:
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+
+    from skilltether.models import ValidationBatchReport
+
+    payload = _valid_batch_report_payload()
+    ValidationBatchReport.model_validate(payload)
+
+    inconsistent = deepcopy(payload)
+    inconsistent["packages"][0]["status"] = "fail"
+    inconsistent["summary"]["passed"] = 0
+    inconsistent["summary"]["failed"] = 1
+    inconsistent["summary"]["exit_code"] = 1
+
+    with pytest.raises(ValidationError, match="failed count must match package statuses"):
+        ValidationBatchReport.model_validate(inconsistent)
+
+
+def test_batch_report_rejects_success_exit_when_discovery_is_incomplete() -> None:
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+
+    from skilltether.models import ValidationBatchReport
+
+    inconsistent = deepcopy(_valid_batch_report_payload())
+    inconsistent["discovery"] = {
+        "complete": False,
+        "directories_scanned": 1,
+        "issues": [
+            {
+                "code": "DISCOVERY_DIRECTORY_UNREADABLE",
+                "path": "nested",
+                "message": "A directory could not be inspected.",
+            }
+        ],
+    }
+
+    with pytest.raises(ValidationError, match="exit code must match package results"):
+        ValidationBatchReport.model_validate(inconsistent)
+
+
+def test_batch_report_requires_exit_two_when_no_packages_were_discovered() -> None:
+    from pydantic import ValidationError
+
+    from skilltether.models import ValidationBatchReport
+
+    payload = _valid_batch_report_payload()
+    payload["packages"] = []
+    payload["summary"] = {
+        "packages_discovered": 0,
+        "packages_validated": 0,
+        "passed": 0,
+        "failed": 0,
+        "errors": 0,
+        "findings": 0,
+        "exit_code": 0,
+    }
+
+    with pytest.raises(ValidationError, match="exit code must match package results"):
+        ValidationBatchReport.model_validate(payload)
