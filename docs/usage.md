@@ -178,3 +178,40 @@ Open reviewer/index.html in a browser from a local checkout. Choose a JSON repor
 The browser workbench makes no network requests and uses no browser storage. It renders untrusted report fields as plain text. It does not run the complete report schema validator and does not verify HMAC signatures. Signed reports are read-only in the UI; use the CLI with the matching key to verify and re-sign them. See the [reviewer workbench guide](reviewer-workbench.md).
 
 After exporting, use the CLI approval gate with the same source, target, manifest, and policy to validate fingerprints, review-history integrity, and structural status before exporting an approved package.
+
+
+## Optional local semantic analysis
+
+Install the heavyweight extra only when a local model has been selected:
+
+```sh
+python -m pip install -e ".[semantic-ml]"
+```
+
+Then use a self-contained model directory:
+
+```sh
+skilltether compare ./source ./candidate \
+  --invariants ./review/invariants.yaml \
+  --semantic-model ./models/multilingual-nli \
+  --out ./review/report.json
+
+skilltether approve ./source ./candidate \
+  --invariants ./review/invariants.yaml \
+  --semantic-model ./models/multilingual-nli \
+  --report ./review/report.json \
+  --output ./approved/skill
+```
+
+The model remains local. The analyzer uses bidirectional NLI signals only on target excerpts already located by the comparator. The report records the model-directory fingerprint, and approval requires matching model content. Model signals are heuristic and cannot remove deterministic findings or critical human sign-off. See [semantic-analysis.md](semantic-analysis.md).
+
+## Local history maintenance
+
+The default `~/.skilltether/history.sqlite3` store is APSW-backed and migrated to a versioned STRICT SQLite schema on first write. Check the store and create a consistent backup with:
+
+```sh
+skilltether history-check
+skilltether history-backup --out ~/.skilltether/backups/history-backup.sqlite3
+```
+
+The backup destination must not already exist. See [local-history.md](local-history.md) for the schema, migration, WAL, privacy, and integrity boundaries.

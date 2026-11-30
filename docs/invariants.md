@@ -96,3 +96,8 @@ Critical findings and findings marked for review must be explicitly approved bef
 - An absence of a negation marker may be a grammar difference rather than a translation failure.
 - Source-line locations may shift after editing; refresh evidence and compare again.
 - A critical invariant always requires a target-language human sign-off, even when deterministic checks do not detect drift.
+
+
+## Optional NLI evidence
+
+When a local NLI model is explicitly supplied, comparison scores source-to-target and target-to-source entailment on the already-located target excerpt. Weak bidirectional entailment or a contradiction signal adds a high-uncertainty `INVARIANT_MODEL_SEMANTIC_DIVERGENCE` finding. The model's scores are not proof, and a high score never removes `CRITICAL_INVARIANT_REVIEW_REQUIRED`. Use a model with documented coverage for the source and target languages and review the complete instruction context. See [semantic-analysis.md](semantic-analysis.md).

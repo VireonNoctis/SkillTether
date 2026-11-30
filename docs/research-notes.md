@@ -79,3 +79,12 @@ BCP 47 syntax and subtag membership are validated consistently across CLI/model/
 ## Limits
 
 Natural-language meaning is context-dependent. The same phrase can be a safety constraint in one section and an illustrative example in another. Automated checks can identify suspicious differences but cannot certify complete semantic equivalence. Critical instructions require human review and scenario testing. See [implementation status](implementation-status.md), [the readiness audit](readiness-audit.md), and [the validation matrix](validation-matrix.md) for current evidence and supported scope.
+
+
+## Optional model-based evidence experiment
+
+PR #8 now contains an optional local PyTorch NLI adapter that evaluates bidirectional entailment and contradiction for human-curated invariant excerpts. It is kept separate from deterministic validation: the model sees the comparator's already-located excerpt, reports a high-uncertainty review signal, and cannot waive critical sign-off. The backend requires a local, self-contained safetensors model and stores a SHA-256 model fingerprint in report evidence. The model and its language/domain calibration remain user-selected and unvalidated by the core project; the current tests verify wiring and failure behavior, not model accuracy.
+
+## Local database engine interface
+
+The history subsystem uses APSW, not an external server database. APSW provides a fuller SQLite API and a bundled SQLite library while retaining the portable SQLite file format. This supports a STRICT, versioned schema, transactional migration, WAL concurrency, integrity checks, and online backups without changing the product's local-first storage model. SQLite remains single-writer and WAL is intended for local filesystems. Append-only triggers are not cryptographic tamper evidence.
