@@ -202,7 +202,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 _SECRET_SCAN_BLOCKER_CODES = {
     "FILE_STAT_ERROR", "FILE_READ_ERROR", "FILE_TOO_LARGE", "PACKAGE_TOO_LARGE",
-    "FILE_IDENTITY_CHANGED", "SYMLINK_NOT_ALLOWED", "SPECIAL_FILE_NOT_ALLOWED",
+    "FILE_IDENTITY_CHANGED", "SYMLINK_NOT_ALLOWED", "JUNCTION_NOT_ALLOWED", "SPECIAL_FILE_NOT_ALLOWED",
     "SCRIPT_NOT_UTF8", "TEXT_RESOURCE_NOT_UTF8",
 }
 
@@ -782,7 +782,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser("validate", help="validate a skill package or recursively discover nested Agent Skills")
     validate.add_argument("package")
-    validate.add_argument("--recursive", action="store_true", help="discover nested SKILL.md packages beneath PACKAGE (bounded; does not follow directory symlinks)")
+    validate.add_argument("--recursive", action="store_true", help="discover nested SKILL.md packages beneath PACKAGE (bounded; does not follow directory symlinks or junctions)")
     validate.add_argument("--json", action="store_true", help="print findings as JSON; recursive mode emits a versioned batch report")
     validate.add_argument(
         "--fail-on", choices=["info", "low", "medium", "high", "critical"], default="high",
