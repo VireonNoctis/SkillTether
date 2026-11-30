@@ -218,3 +218,12 @@ The current PR #8 head `1e89f776d6d7423441321bd9808f144c0836b8a4` passed [GitHub
 - **Consolidation:** PR #9 is closed and its commits are included in PR #8. PR #8 remains open; these results apply to the PR branch, not the default branch.
 
 These checks establish structural, filesystem-boundary, and regression behavior; they do not establish semantic equivalence of translated instructions.
+
+
+## PR #8 continuation: APSW history and optional local NLI
+
+- **History storage:** `history.py` now uses APSW and its bundled SQLite library. It has a versioned STRICT schema, transactional migration from the previous unversioned table, rollback for invalid legacy rows, append-only update/delete triggers, WAL, bounded lock waits, full synchronous durability, and integrity/online-backup operations. Focused tests cover migration preservation, rollback, private file modes, metadata-only columns, append-only behavior, and backups.
+- **Optional NLI layer:** `semantic_torch.py` is imported only when `--semantic-model` is supplied. It requires a local self-contained model directory with safetensors, disables remote downloads/custom code, fingerprints model files, bounds the input and analysis count, and contributes only high-uncertainty review findings. It cannot remove deterministic findings or the critical human-review gate.
+- **Approval integrity:** the semantic-model fingerprint is part of immutable report evidence. Approval verifies a signed report before loading optional model weights and reruns the same model analysis; model content changes invalidate the report evidence.
+- **Regression coverage:** APSW tests exercise legacy migration/rollback, strict schema, append-only triggers, integrity and online backups. Semantic tests exercise safe model-directory fingerprinting, NLI finding creation, positive-score hard negatives, and analyzer/fingerprint pairing. These are integration tests, not evidence that a selected model achieves translation accuracy.
+- **Remaining validation:** the current PR head must pass all six Python 3.13/3.14 × Ubuntu/macOS/Windows jobs, pinned Agent Skills reference conformance, and repository health. Report those results against the final documentation-inclusive commit before merging.
