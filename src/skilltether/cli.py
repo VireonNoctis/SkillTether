@@ -15,8 +15,12 @@ from pydantic import ValidationError
 from . import __version__
 from .analysis import inspect_package, load_policy, normalize_package_root, package_fingerprint
 from .compare import compare_packages, fingerprint_manifest, fingerprint_policy, load_invariant_manifest
+from .discovery import discover_skill_packages
 from .history import default_history_path, record_event
-from .models import Invariant, InvariantManifest, new_finding
+from .models import (
+    Invariant, InvariantManifest, ValidationBatchReport, ValidationBatchSummary,
+    ValidationDiscoveryIssue, ValidationDiscoveryStatus, ValidationPackageResult, new_finding,
+)
 from .report import _redact_report, read_json_report, verify_report_signature, write_json_report, write_markdown_report
 from .signing import create_signing_key
 from .translation import HttpJsonAdapter, IdentityAdapter, translate_package
@@ -238,26 +242,165 @@ def cmd_scan_secrets(args: argparse.Namespace) -> int:
     return 1 if findings else 0
 
 
-def cmd_validate(args: argparse.Namespace) -> int:
-    _inventory, package_findings, texts = inspect_package(args.package)
-    findings = package_findings
+_VALIDATION_SEVERITY_RANK = {
+    "info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4,
+}
+
+
+def _collect_validation_findings(package: str | Path, scan_secrets: bool) -> tuple[list, bool]:
+    """Collect one package's structural findings and optional local secret indicators."""
+    _inventory, package_findings, texts = inspect_package(package)
+    findings = list(package_findings)
     secret_scan_incomplete = False
-    if getattr(args, "scan_secrets", False):
+    if scan_secrets:
         secret_findings = scan_secret_indicators(texts)
         incomplete_findings = _secret_scan_incomplete_findings(package_findings)
         findings.extend(secret_findings)
         findings.extend(incomplete_findings)
-        secret_scan_incomplete = bool(incomplete_findings) or secret_scan_is_incomplete(secret_findings)
+        secret_scan_incomplete = (
+            bool(incomplete_findings) or secret_scan_is_incomplete(secret_findings)
+        )
+    return findings, secret_scan_incomplete
+
+
+def _validation_threshold(args: argparse.Namespace) -> int:
+    return _VALIDATION_SEVERITY_RANK[getattr(args, "fail_on", "high")]
+
+
+def _validate_recursive(args: argparse.Namespace) -> int:
+    root = normalize_package_root(args.package)
+    discovery = discover_skill_packages(root)
+    threshold = _validation_threshold(args)
+    package_results: list[ValidationPackageResult] = []
+    passed = failed = errors = finding_count = 0
+
+    for package in discovery.packages:
+        relative = package.relative_to(root).as_posix() or "."
+        try:
+            findings, secret_scan_incomplete = _collect_validation_findings(
+                package, getattr(args, "scan_secrets", False),
+            )
+        except (OSError, ValueError, ValidationError, yaml.YAMLError, RuntimeError):
+            package_results.append(ValidationPackageResult(
+                path=relative,
+                status="error",
+                findings=[],
+                error="The package could not be inspected after discovery; rerun validation after checking filesystem access.",
+            ))
+            errors += 1
+            continue
+
+        finding_count += len(findings)
+        if secret_scan_incomplete:
+            package_results.append(ValidationPackageResult(
+                path=relative,
+                status="error",
+                findings=findings,
+                error="The credential-indicator scan was incomplete; this package was not considered fully audited.",
+            ))
+            errors += 1
+            continue
+
+        meets_threshold = any(
+            _VALIDATION_SEVERITY_RANK[item.severity] >= threshold
+            for item in findings
+        )
+        if meets_threshold:
+            package_results.append(ValidationPackageResult(
+                path=relative, status="fail", findings=findings,
+            ))
+            failed += 1
+        else:
+            package_results.append(ValidationPackageResult(
+                path=relative, status="pass", findings=findings,
+            ))
+            passed += 1
+
+    discovery_issues = [
+        ValidationDiscoveryIssue(
+            code=item.code, path=item.path, message=item.message,
+        )
+        for item in discovery.issues
+    ]
+    if not package_results:
+        discovery_issues.append(ValidationDiscoveryIssue(
+            code="DISCOVERY_NO_SKILL_PACKAGES_FOUND",
+            path=".",
+            message="No SKILL.md package was found beneath the requested directory.",
+        ))
+
+    exit_code = (
+        2 if not discovery.complete or errors or not package_results
+        else 1 if failed
+        else 0
+    )
+    report = ValidationBatchReport(
+        discovery=ValidationDiscoveryStatus(
+            complete=discovery.complete,
+            directories_scanned=discovery.directories_scanned,
+            issues=discovery_issues,
+        ),
+        packages=package_results,
+        summary=ValidationBatchSummary(
+            packages_discovered=len(package_results),
+            packages_validated=passed + failed,
+            passed=passed,
+            failed=failed,
+            errors=errors,
+            findings=finding_count,
+            exit_code=exit_code,
+        ),
+    )
+
+    if args.json:
+        print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
+    else:
+        summary = report.summary
+        print(
+            f"Discovered {summary.packages_discovered} package(s): "
+            f"{summary.passed} passed, {summary.failed} failed, {summary.errors} incomplete."
+        )
+        for item in report.packages:
+            print(
+                f"[{item.status.upper():5}] {_terminal_safe(item.path)} "
+                f"— {len(item.findings)} finding(s)"
+            )
+            if item.findings:
+                _show_findings(item.findings)
+            if item.error:
+                print(f"  Error: {_terminal_safe(item.error)}")
+        for issue in report.discovery.issues:
+            print(
+                f"[DISCOVERY] {_terminal_safe(issue.code)} "
+                f"{_terminal_safe(issue.path)} — {_terminal_safe(issue.message)}"
+            )
+        print(
+            "Discovery: "
+            f"{'complete' if report.discovery.complete else 'incomplete'} "
+            f"({report.discovery.directories_scanned} directories scanned)."
+        )
+        print(f"Exit status: {exit_code}")
+    return exit_code
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    if getattr(args, "recursive", False):
+        return _validate_recursive(args)
+
+    findings, secret_scan_incomplete = _collect_validation_findings(
+        args.package, getattr(args, "scan_secrets", False),
+    )
     if args.json:
         print(json.dumps([item.model_dump(mode="json") for item in findings], indent=2, ensure_ascii=False))
     else:
         _show_findings(findings)
-    severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-    threshold = severity_rank[getattr(args, "fail_on", "high")]
+    threshold = _validation_threshold(args)
     if secret_scan_incomplete:
         return 2
-    return 1 if any(severity_rank[item.severity] >= threshold for item in findings) else 0
-
+    return 1 if any(
+        _VALIDATION_SEVERITY_RANK[item.severity] >= threshold
+        for item in findings
+    ) else 0
 
 def _suggest_invariants(source_root: Path, source_locale: str, target_locale: str | None) -> InvariantManifest:
     _inventory, package_findings, texts = inspect_package(source_root)
@@ -637,9 +780,10 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--json", action="store_true", help="print diagnostics as JSON")
     doctor.set_defaults(func=cmd_doctor)
 
-    validate = sub.add_parser("validate", help="validate SKILL.md metadata, structure, and local links")
+    validate = sub.add_parser("validate", help="validate a skill package or recursively discover nested Agent Skills")
     validate.add_argument("package")
-    validate.add_argument("--json", action="store_true", help="print findings as JSON")
+    validate.add_argument("--recursive", action="store_true", help="discover nested SKILL.md packages beneath PACKAGE (bounded; does not follow directory symlinks)")
+    validate.add_argument("--json", action="store_true", help="print findings as JSON; recursive mode emits a versioned batch report")
     validate.add_argument(
         "--fail-on", choices=["info", "low", "medium", "high", "critical"], default="high",
         help="minimum finding severity that returns exit status 1 (default: high)",
