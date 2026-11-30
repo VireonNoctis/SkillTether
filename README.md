@@ -63,7 +63,7 @@ skilltether validate ./skills --recursive
 skilltether validate ./skills --recursive --scan-secrets --json
 ~~~
 
-Recursive mode stops at each package's first `SKILL.md`, never follows directory symlinks, and is bounded to 12 directory levels, 10,000 directories, and 1,000 packages. An unreadable path, skipped directory symlink, exceeded limit, or collection with no `SKILL.md` returns exit status 2; a finding at the configured `--fail-on` threshold returns 1. The recursive JSON batch contract is [versioned and schema-validated](schemas/validation-batch-report.schema.json). Single-package `validate --json` retains its findings-array shape.
+Recursive mode stops at each package's first `SKILL.md`, never follows directory symlinks or Windows junctions, and is bounded to 12 directory levels, 10,000 directories, and 1,000 packages. An unreadable path, skipped directory symlink/junction, exceeded limit, or collection with no `SKILL.md` returns exit status 2; a finding at the configured `--fail-on` threshold returns 1. The recursive JSON batch contract is [versioned and schema-validated](schemas/validation-batch-report.schema.json). Single-package `validate --json` retains its findings-array shape.
 
 ### 2. Draft an invariant manifest
 
