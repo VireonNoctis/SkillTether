@@ -82,7 +82,8 @@ def _require_existing_private_database(path: Path) -> None:
 
 
 def _connect(path: Path) -> tuple[apsw.Connection, apsw.Cursor]:
-    if apsw.sqlitelibversion_number < 3_037_000:
+    version = tuple(int(part) for part in apsw.sqlitelibversion().split(".")[:3])
+    if version < (3, 37, 0):
         raise RuntimeError("APSW must provide SQLite 3.37 or newer for STRICT tables")
     connection = apsw.Connection(str(path))
     try:
@@ -98,6 +99,7 @@ def _connect(path: Path) -> tuple[apsw.Connection, apsw.Cursor]:
             configure(connection)
         cursor = connection.cursor()
         cursor.execute("PRAGMA trusted_schema = OFF")
+        cursor.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         cursor.execute("PRAGMA synchronous = FULL")
         cursor.execute("PRAGMA secure_delete = ON")
         cursor.execute("PRAGMA wal_autocheckpoint = 1000")

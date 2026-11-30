@@ -205,6 +205,7 @@ class ComparisonReport(StrictModel):
     target_locale: str | None = None
     translation_provider: str | None = None
     invariant_manifest_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    semantic_model_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     protected_policy_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     source_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     target_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")

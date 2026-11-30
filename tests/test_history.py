@@ -116,7 +116,7 @@ def test_legacy_migration_rejects_invalid_rows_and_rolls_back(tmp_path: Path) ->
     )
     connection.close()
 
-    with pytest.raises(apsw.ConstraintError):
+    with pytest.raises(RuntimeError, match="ConstraintError"):
         record(database)
 
     assert query(database, "SELECT source_fingerprint FROM translation_runs")[0][0] == "not-a-hash"

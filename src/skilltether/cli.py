@@ -16,7 +16,7 @@ from . import __version__
 from .analysis import inspect_package, load_policy, normalize_package_root, package_fingerprint
 from .compare import compare_packages, fingerprint_manifest, fingerprint_policy, load_invariant_manifest
 from .discovery import discover_skill_packages
-from .history import default_history_path, record_event
+from .history import backup_history, check_history, default_history_path, record_event
 from .models import (
     Invariant, InvariantManifest, ValidationBatchReport, ValidationBatchSummary,
     ValidationDiscoveryIssue, ValidationDiscoveryStatus, ValidationPackageResult, new_finding,
@@ -53,6 +53,7 @@ def _approval_evidence_payload(report) -> dict:
         "source_locale": report.source_locale,
         "target_locale": report.target_locale,
         "invariant_manifest_fingerprint": report.invariant_manifest_fingerprint,
+        "semantic_model_fingerprint": report.semantic_model_fingerprint,
         "protected_policy_fingerprint": report.protected_policy_fingerprint,
         "source_fingerprint": report.source_fingerprint,
         "target_fingerprint": report.target_fingerprint,
@@ -82,6 +83,8 @@ def _approval_evidence_payload(report) -> dict:
 def _require_fresh_approval_evidence(
     report, source: Path, target: Path, manifest: InvariantManifest | None,
     policy_path: str | None,
+    semantic_analyzer=None,
+    semantic_model_fingerprint: str | None = None,
 ) -> None:
     """Reject reports whose machine-generated evidence differs from a fresh comparison."""
     current = compare_packages(
@@ -90,6 +93,8 @@ def _require_fresh_approval_evidence(
         manifest,
         target_locale=report.target_locale,
         policy_path=policy_path,
+        semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     if _approval_evidence_payload(report) != _approval_evidence_payload(current):
         raise ValueError(
@@ -97,6 +102,34 @@ def _require_fresh_approval_evidence(
             "packages, invariant manifest, and protected-token policy; rerun compare and "
             "record review decisions against the regenerated report."
         )
+
+
+def _load_semantic_analyzer(model_directory: str | None):
+    """Load an explicitly selected local PyTorch NLI model; never download weights."""
+    if not model_directory:
+        return None, None
+    from .semantic_torch import TorchNLIAnalyzer
+
+    analyzer = TorchNLIAnalyzer(model_directory)
+    return analyzer, analyzer.fingerprint
+
+
+def cmd_history_check(args: argparse.Namespace) -> int:
+    result = check_history(args.database)
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        print(
+            f"History integrity: {result['integrity']}; schema v{result['schema_version']}; "
+            f"SQLite {result['sqlite_version']}; journal={result['journal_mode']}; runs={result['runs']}"
+        )
+    return 0
+
+
+def cmd_history_backup(args: argparse.Namespace) -> int:
+    path = backup_history(args.out, args.database)
+    print(f"Private SQLite history backup created: {_terminal_safe(path)}")
+    return 0
 
 
 def _manifest_arg(path_value: str | None, source: Path) -> InvariantManifest | None:
@@ -178,6 +211,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     node = shutil.which("node")
     tsc = shutil.which("tsc")
     python_supported = sys.version_info >= (3, 13)
+    import importlib.util
+    semantic_ml_available = all(
+        importlib.util.find_spec(module) is not None for module in ("torch", "transformers", "safetensors")
+    )
     checks = {
         "bash_sh": bool(shutil.which("bash") or shutil.which("sh")),
         "javascript": node is not None,
@@ -194,6 +231,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "canonicalization": "explicit-only",
         },
         "script_parsers": checks,
+        "semantic_analysis": {
+            "pytorch_nli_available": semantic_ml_available,
+            "model_loading": "explicit local directory only; downloads disabled",
+        },
         "checks_are_local": True,
     }
     if args.json:
@@ -212,6 +253,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "available" if available else "not installed"
             )
             print(f"  {name}: {label}")
+        ml_status = "available" if semantic_ml_available else "install skilltether[semantic-ml] to enable optional local NLI"
+        print(f"Optional local PyTorch NLI: {ml_status}")
         print("No network requests or package scripts are used by doctor.")
     return 0 if python_supported else 1
 
@@ -583,9 +626,11 @@ def cmd_compare(args: argparse.Namespace) -> int:
     )
     report_outputs = checked_paths[:len(requested_outputs)]
     manifest = _manifest_arg(args.invariants, source)
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
     report = compare_packages(
         source, target, manifest, target_locale=args.target_locale,
-        policy_path=args.policy,
+        policy_path=args.policy, semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     write_json_report(report, report_outputs[0], signing_key=args.signing_key)
     if args.markdown:
@@ -638,6 +683,8 @@ def cmd_translate(args: argparse.Namespace) -> int:
         guarded_paths, [source, output], label="Report/history/signing-key",
     )
     report_path, history_path = output_paths[:2]
+    # Validate/load the explicitly requested local model before any provider call or candidate write.
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
     if args.adapter == "identity":
         adapter = IdentityAdapter()
         print("Using the identity adapter: no prose will be translated; this exercises the safe pipeline only.")
@@ -657,6 +704,8 @@ def cmd_translate(args: argparse.Namespace) -> int:
     manifest = _manifest_arg(args.invariants, source)
     report = compare_packages(
         source, output, manifest, target_locale=args.target_locale, policy_path=args.policy,
+        semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     report.translation_provider = adapter.name
     write_json_report(report, report_path, signing_key=args.signing_key)
@@ -716,6 +765,9 @@ def cmd_approve(args: argparse.Namespace) -> int:
             label="Signing key",
         )
     report = read_json_report(report_path)
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
+    if semantic_model_fingerprint != report.semantic_model_fingerprint:
+        raise ValueError("Approval must use the exact same local semantic model as the comparison report")
     verify_report_signature(
         report, args.signing_key, require_signature=bool(args.signing_key),
     )
@@ -739,6 +791,8 @@ def cmd_approve(args: argparse.Namespace) -> int:
         raise ValueError("Candidate package changed after comparison; rerun compare before approval")
     _require_fresh_approval_evidence(
         report, source, target, current_manifest, args.policy,
+        semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     if report.structural_status != "pass":
         raise ValueError("Structural validation failed. Fix the package and rerun comparison before approval.")
@@ -810,6 +864,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate.set_defaults(func=cmd_validate)
 
+    history_check = sub.add_parser("history-check", help="check the local APSW history database integrity")
+    history_check.add_argument("--database", help="SQLite history path (default: ~/.skilltether/history.sqlite3)")
+    history_check.add_argument("--json", action="store_true", help="print machine-readable diagnostics")
+    history_check.set_defaults(func=cmd_history_check)
+
+    history_backup = sub.add_parser("history-backup", help="create a private, consistent SQLite history backup")
+    history_backup.add_argument("--database", help="source history path (default: ~/.skilltether/history.sqlite3)")
+    history_backup.add_argument("--out", required=True, help="new backup file; existing files are never overwritten")
+    history_backup.set_defaults(func=cmd_history_backup)
+
     scan_secrets = sub.add_parser(
         "scan-secrets", help="scan readable UTF-8 package resources for common credential indicators",
     )
@@ -833,6 +897,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--out", required=True, help="JSON report path")
     compare.add_argument("--markdown", help="optional Markdown report path")
     compare.add_argument("--signing-key", help="optional private HMAC key; seals the JSON report")
+    compare.add_argument("--semantic-model", help="optional local multilingual NLI model directory; requires skilltether[semantic-ml]")
     compare.add_argument(
         "--fail-on-review", action="store_true",
         help="return exit code 1 when semantic findings require human review or meaning is unknown",
@@ -856,6 +921,7 @@ def build_parser() -> argparse.ArgumentParser:
     translate.add_argument("--report")
     translate.add_argument("--signing-key", help="optional private HMAC key; seals the JSON report")
     translate.add_argument("--history-db", help="optional local SQLite path (default: ~/.skilltether/history.sqlite3)")
+    translate.add_argument("--semantic-model", help="optional local multilingual NLI model directory; requires skilltether[semantic-ml]")
     translate.add_argument(
         "--fail-on-review", action="store_true",
         help="return exit code 1 when the generated report requires human review or meaning is unknown",
@@ -886,6 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--invariants", help="same invariant manifest used for comparison")
     approve.add_argument("--policy", help="same protected-token policy used for comparison")
     approve.add_argument("--signing-key", help="verify HMAC-sealed approval evidence; requires a signed report")
+    approve.add_argument("--semantic-model", help="same local NLI model directory used when creating the report")
     approve.set_defaults(func=cmd_approve)
     return parser
 
