@@ -49,6 +49,7 @@ jobs:
         run: |
           python -m json.tool schemas/invariant-manifest.schema.json > /dev/null
           python -m json.tool schemas/comparison-report.schema.json > /dev/null
+          python -m json.tool schemas/validation-batch-report.schema.json > /dev/null
           python - <<'PY'
           from skilltether.analysis import load_policy
           from skilltether.translation import _mask_protected_spans
