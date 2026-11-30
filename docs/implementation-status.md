@@ -46,7 +46,7 @@ This page describes the repository implementation, not the entire long-term Skil
 
 ## Verification and CI
 
-PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [GitHub Actions run 45995090335](https://github.com/VireonNoctis/SkillTether/actions/runs/45995090335) on 2026-11-27. The subsequent documentation/schema-description head `22775ff214b92e07ee65a4b434d2e51f644a3752` also passed [CI run 45995954987](https://github.com/VireonNoctis/SkillTether/actions/runs/45995954987). All six Python 3.13/3.14 × Ubuntu/macOS/Windows jobs and pinned `skills-ref@v0.0.1` reference conformance passed. Test counts: 396 passed on each Ubuntu job; 395 passed / 1 filesystem-dependent skip on each macOS job; 391 passed / 5 platform-specific skips on each Windows job. Aggregate coverage was 87% Ubuntu/macOS and 86% Windows; Linux's 80% coverage floor passed. Repository health [run 45995955018](https://github.com/VireonNoctis/SkillTether/actions/runs/45995955018) also passed. These results apply to the open PR branch, not the default branch. The recursive-discovery and batch-report work formerly tracked in PR #9 is now consolidated into this PR #8 branch. The pre-junction consolidation passed its full cross-platform matrix; the current junction-hardening changes are awaiting their own combined-branch CI run.
+PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [GitHub Actions run 45995090335](https://github.com/VireonNoctis/SkillTether/actions/runs/45995090335) on 2026-11-27. The subsequent documentation/schema-description head `22775ff214b92e07ee65a4b434d2e51f644a3752` also passed [CI run 45995954987](https://github.com/VireonNoctis/SkillTether/actions/runs/45995954987). All six Python 3.13/3.14 × Ubuntu/macOS/Windows jobs and pinned `skills-ref@v0.0.1` reference conformance passed. Test counts: 396 passed on each Ubuntu job; 395 passed / 1 filesystem-dependent skip on each macOS job; 391 passed / 5 platform-specific skips on each Windows job. Aggregate coverage was 87% Ubuntu/macOS and 86% Windows; Linux's 80% coverage floor passed. Repository health [run 45995955018](https://github.com/VireonNoctis/SkillTether/actions/runs/45995955018) also passed. These results apply to the open PR branch, not the default branch. The recursive-discovery and batch-report work formerly tracked in PR #9 is now consolidated into this PR #8 branch. The current junction-safe and staged-approval changes passed the full seven-job matrix in [CI run #1037](https://github.com/VireonNoctis/SkillTether/actions/runs/46392566108); see the final verification section below.
 
 
 ### CLI diagnostics and exit thresholds
@@ -91,10 +91,22 @@ These results apply to the code that was consolidated into PR #8, not the defaul
 The final documentation-inclusive head before consolidation, `8fda7a3c183b7b14b6a77020b8632c09ba24abc9`, passed [GitHub Actions run #1019](https://github.com/VireonNoctis/SkillTether/actions/runs/46389670485), including all six Python/OS test jobs and pinned reference conformance. The consolidated PR #8 head `906b36f4e84cefa883e865d0c0638c3af13bcb8b` then passed [run #1021](https://github.com/VireonNoctis/SkillTether/actions/runs/46390289100) before the junction-hardening changes. See [the readiness audit](readiness-audit.md) for per-platform evidence and explicit remaining gaps.
 
 
-## Windows junction package-containment extension (2026-11-30; CI pending)
+## Windows junction and approval-staging containment (2026-11-30; CI verified)
 
 - `analysis.py:_is_directory_junction` detects junctions when the host exposes `os.path.isjunction` (Python 3.13+).
 - `normalize_package_root` rejects a package root that is itself a junction before resolving it.
 - `inspect_package` emits critical `JUNCTION_NOT_ALLOWED` findings and prunes nested junctions from the `os.walk` descent list.
 - The local secret scan adds `JUNCTION_NOT_ALLOWED` to its incomplete-inventory blockers, so unvisited secret-bearing subtrees cannot produce a clean exit.
-- Regression tests are in `tests/test_junction_safety.py`; the latest combined PR #8 CI run is pending.
+- Approval staging uses `_fingerprint_approved_staging` to reject any high/critical finding in the copied package before `os.replace`, including a junction inserted after report freshness checks; the regression verifies that no approved output is published.
+- Regression tests are in `tests/test_junction_safety.py`; all passed on Linux, macOS, and Windows in [CI run #1037](https://github.com/VireonNoctis/SkillTether/actions/runs/46392566108).
+
+
+## Consolidated PR #8 verification (2026-11-30)
+
+The current PR #8 head `1e89f776d6d7423441321bd9808f144c0836b8a4` passed [GitHub Actions run #1037](https://github.com/VireonNoctis/SkillTether/actions/runs/46392566108): all six Python 3.13/3.14 × Ubuntu/macOS/Windows test jobs and the pinned Agent Skills reference-conformance job succeeded. [Repository health run #284](https://github.com/VireonNoctis/SkillTether/actions/runs/46392566070) also passed.
+
+- Aggregate coverage: 88% on Ubuntu/macOS and 87% on Windows; the Linux coverage floor passed.
+- Recursive discovery: 96% line coverage on Linux/macOS and 89% on Windows.
+- Analysis and CLI: `analysis.py` 87% on POSIX / 86% on Windows; `cli.py` 87% across the matrix.
+- Added junction and staged-approval race regressions passed in all six OS/Python combinations.
+- PR #9 has been closed after its changes were incorporated into PR #8. PR #8 remains open and mergeable.
