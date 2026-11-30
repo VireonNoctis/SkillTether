@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skilltether.local/schemas/validation-batch-report.schema.json",
+  "title": "SkillTether recursive validation report",
+  "description": "A bounded, versioned result for validating multiple Agent Skill packages. Package findings use the canonical comparison-report finding contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "report_version",
+    "root",
+    "discovery",
+    "packages",
+    "summary"
+  ],
+  "properties": {
+    "report_version": {
+      "const": "1.0"
+    },
+    "root": {
+      "const": ".",
+      "description": "The requested directory is represented as a relative root; host-specific absolute paths are not included."
+    },
+    "discovery": {
+      "$ref": "#/$defs/discovery"
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/package"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "$defs": {
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "path",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "directories_scanned",
+        "issues"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean",
+          "description": "False when a directory, symlink, filesystem error, or traversal limit prevented a complete discovery pass."
+        },
+        "directories_scanned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        }
+      }
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "status",
+        "findings",
+        "error"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "error"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "comparison-report.schema.json#/properties/findings/items"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "error"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packages_discovered",
+        "packages_validated",
+        "passed",
+        "failed",
+        "errors",
+        "findings",
+        "exit_code"
+      ],
+      "properties": {
+        "packages_discovered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packages_validated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            1,
+            2
+          ],
+          "description": "0 means all discovered packages met the selected threshold; 1 means at least one package met the failure threshold; 2 means discovery, package inspection, or the optional secret scan was incomplete, or no package was found."
+        }
+      },
+      "description": "Aggregate counts must match package result statuses. Exit code 0 requires a complete non-empty discovery with no threshold failures or package errors; exit code 1 requires at least one threshold failure and no incomplete discovery or package errors; exit code 2 is reserved for incomplete discovery, package inspection/secret-scan errors, or an empty package collection."
+    }
+  }
+}

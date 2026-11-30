@@ -23,10 +23,13 @@ SkillTether is a local-first CLI for validating and localizing [Agent Skills](ht
 - **Keep decisions auditable:** generate JSON/Markdown reports, retain review history and rationale, and require fingerprint-matched evidence before exporting an approved candidate.
 - **Review reports offline:** open the dependency-free local workbench in reviewer/index.html to inspect evidence, filter findings, record decisions on unsigned reports, and export the updated JSON. HMAC-signed reports remain read-only in the browser.
 - **Make remote translation opt-in:** the default identity adapter sends no content. The generic JSON adapter requires an endpoint and explicit `--allow-remote` consent; per-line and aggregate limits bound provider output.
-- **Keep local run metadata minimal:** optional SQLite history stores fingerprints and run metadata, not source/target document text.
+- **Audit credential indicators locally:** `skilltether scan-secrets` and `validate --scan-secrets` check readable UTF-8 resources for common provider tokens, private-key headers, bearer/basic credentials, URL user-info, cloud access-key identifiers, and suspicious credential assignments. Findings never include matched values.
+- **Keep local run metadata minimal:** APSW-backed SQLite history stores fingerprints and bounded run metadata, not source/target document text or credentials. A versioned STRICT schema, transactional legacy migration, append-only triggers, WAL, integrity checks, and online backups support reliable local history.
 - **Support report integrity:** optionally seal JSON reports using a local HMAC-SHA256 key and verify the seal before review or approval.
+- **Add optional local semantic evidence:** install the semantic-ml extra and pass a self-contained multilingual NLI model directory with --semantic-model. PyTorch analysis runs locally, uses safetensors, never downloads models, and adds high-uncertainty review signals without overriding deterministic findings or critical human review.
+- **Maintain SQLite history:** history-check runs integrity/schema checks and history-backup creates a consistent private backup through SQLite online backup.
 
-- **Diagnose the local CLI environment:** `skilltether doctor` reports the Python requirement, bundled locale-registry snapshot, and optional local parser availability in text or JSON. It does not access the network, install tools, or execute package scripts.
+- **Diagnose the local CLI environment:** skilltether doctor reports the Python requirement, bundled locale-registry snapshot, optional local parser availability, and whether the PyTorch semantic dependencies are present. It does not access the network, install tools, or execute package scripts.
 
 See the [requirements-to-code readiness audit](docs/readiness-audit.md) for the traceability matrix and known gaps.
 
@@ -38,17 +41,34 @@ Requires Python 3.13 or newer. CI tests Python 3.13 and 3.14 on Ubuntu, macOS, a
 python -m pip install -e ".[dev]"
 skilltether --version
 pytest
+
+# Optional, only when local PyTorch/NLI analysis is required:
+python -m pip install -e ".[semantic-ml]"
 ~~~
 
 ## Typical workflow
 
-### 1. Validate the source package
+### 1. Validate and audit the source package
+
+![Bounded recursive validation flow](docs/assets/recursive-validation-flow.svg)
 
 ~~~sh
 skilltether validate ./skills/my-skill
+skilltether scan-secrets ./skills/my-skill
 ~~~
 
+Run the local credential-indicator scan before choosing a remote translation provider. It does not send data anywhere; it reports file/line locations and redacted rule explanations only. For a strict translation gate, pass `--scan-secrets` to `translate`; it scans the exact source snapshot and blocks before the provider or any output writes.
+
 The package directory basename must match the `name` field in `SKILL.md`. Inspection is read-only; scripts and external URLs are not executed or fetched.
+
+For a workspace containing multiple skill packages, validate the collection in one bounded pass:
+
+~~~sh
+skilltether validate ./skills --recursive
+skilltether validate ./skills --recursive --scan-secrets --json
+~~~
+
+Recursive mode stops at each package's first `SKILL.md`, never follows directory symlinks or Windows junctions, and is bounded to 12 directory levels, 10,000 directories, and 1,000 packages. An unreadable path, skipped directory symlink/junction, exceeded limit, or collection with no `SKILL.md` returns exit status 2; a finding at the configured `--fail-on` threshold returns 1. The recursive JSON batch contract is [versioned and schema-validated](schemas/validation-batch-report.schema.json). Single-package `validate --json` retains its findings-array shape. Package inspection also rejects a package root that is itself a Windows junction and reports nested junctions as critical `JUNCTION_NOT_ALLOWED` findings; those directories are excluded from inventory and are never traversed. The local secret scan treats them as incomplete and returns exit status 2.
 
 ### 2. Draft an invariant manifest
 
@@ -74,13 +94,13 @@ skilltether translate ./skills/my-skill ./candidate/my-skill \
   --report ./review/candidate-report.json
 ~~~
 
-For an approved remote gateway, use the provider-neutral JSON bridge:
+For an approved remote gateway, use the provider-neutral JSON bridge. Add `--scan-secrets` to stop locally when supported credential indicators are found or the source inventory cannot be fully scanned:
 
 ~~~sh
 skilltether translate ./skills/my-skill ./candidate/my-skill \
   --source-locale en --target-locale fr --adapter http-json \
   --endpoint https://your-approved-gateway.example/translate \
-  --allow-remote \
+  --allow-remote --scan-secrets \
   --invariants ./review/my-skill.invariants.yaml \
   --policy config/protected-tokens.yaml \
   --report ./review/candidate-report.json
@@ -99,6 +119,12 @@ skilltether compare ./skills/my-skill ./candidate/my-skill \
   --invariants ./review/my-skill.invariants.yaml \
   --target-locale fr --policy config/protected-tokens.yaml \
   --out ./review/report.json --markdown ./review/report.md
+
+# Optional local NLI analysis; no model is downloaded:
+skilltether compare ./skills/my-skill ./candidate/my-skill \
+  --invariants ./review/my-skill.invariants.yaml \
+  --semantic-model ./models/multilingual-nli \
+  --out ./review/report-with-nli.json
 ~~~
 
 Reports include source, target, manifest, and policy fingerprints, finding locations and evidence, analysis method, uncertainty, severity rationale, and reviewer disposition. A report describes detected differences; a clean structural result does not prove meaning is preserved.
@@ -122,7 +148,7 @@ skilltether approve ./skills/my-skill ./candidate/my-skill \
   --policy config/protected-tokens.yaml
 ~~~
 
-Approval checks the current fingerprints and review evidence, then regenerates the comparison from the current source, candidate, invariant manifest, and protected-token policy. Machine-produced findings, statuses, and evidence must match that fresh result; only reviewer disposition/history fields may differ. Structural failures and unresolved blockers cannot be approved away, and existing or unsafe output paths are refused. It never overwrites an existing approved package. Unsigned review history remains editable by anyone who can edit the report; use HMAC signing when report tamper detection is required.
+Approval checks the current fingerprints and review evidence, then regenerates the comparison from the current source, candidate, invariant manifest, protected-token policy, and (when used) the same local semantic model. The report stores a SHA-256 model fingerprint; approval requires matching model content. Machine-produced findings, statuses, and evidence must match that fresh result; only reviewer disposition/history fields may differ. Structural failures and unresolved blockers cannot be approved away, and existing or unsafe output paths are refused. It never overwrites an existing approved package. Unsigned review history remains editable by anyone who can edit the report; use HMAC signing when report tamper detection is required.
 
 ### Optional: seal review reports
 
@@ -145,7 +171,10 @@ Use the same key with `review` and `approve` for a signed report. HMAC detects r
 
 | Command | Purpose |
 |---|---|
-| `skilltether validate PACKAGE [--fail-on SEVERITY]` | Validate a package; choose the minimum finding severity that returns exit status 1 |
+| `skilltether validate PACKAGE [--recursive] [--json] [--fail-on SEVERITY] [--scan-secrets]` | Validate one package or a bounded collection of nested skills |
+| `skilltether scan-secrets PACKAGE [--json]` | Scan readable UTF-8 package resources for common credential indicators; values are omitted |
+| `skilltether history-check [--database FILE] [--json]` | Check local SQLite history integrity and schema |
+| `skilltether history-backup --out FILE [--database FILE]` | Create a non-overwriting, consistent history backup |
 | `skilltether doctor [--json]` | Diagnose Python compatibility, locale registry snapshot, and optional local parser availability |
 | `skilltether init-manifest SOURCE --out FILE` | Generate unreviewed invariant candidates |
 | `skilltether translate SOURCE OUTPUT` | Create a candidate and initial report |
@@ -174,12 +203,12 @@ GitHub Actions tests the suite on **Python 3.13 and 3.14 × Ubuntu, macOS, and W
 
 ## Limits
 
-- **No semantic-equivalence guarantee.** Invariants and marker comparisons are heuristic and context-sensitive. Critical operational instructions need human review.
+- **No semantic-equivalence guarantee.** Invariants, marker comparisons, and optional NLI scores are heuristic and context-sensitive. NLI sees only the already-located excerpt, may be wrong across languages/domains, and never replaces human review for critical instructions.
 - **Locale validation uses a bundled IANA snapshot.** BCP 47 syntax and subtag membership are checked against the `iana-bcp47` registry snapshot dated 2026-09-17. Validation preserves the supplied tag and does not automatically canonicalize it; explicit canonicalization is a separate opt-in helper. The bundled snapshot is not a live registry query.
 - **Reference and syntax coverage is bounded.** External URLs are not fetched. The parser supports a documented GFM-like/Pandoc subset; heading fragments and MDX detection have known limits. JSX and JavaScript constructs are flagged as unsupported, not parsed or translated. AST source maps gate eligible Markdown prose lines, but this is not a complete AST transformation.
 - **Script syntax support is bounded.** Bash/sh, JavaScript, and PowerShell parsing is syntax-only and depends on trusted local parsers. TypeScript/TSX/MTS/CTS use an already-installed TypeScript compiler AST parser without type-checking or execution. Windows batch files receive a conservative delimiter scan only, never a full syntax-validity claim. Checks are limited to 16 files per package and eight seconds per parser process. Missing parsers, timeouts, partial checks, and skipped scripts are reported; package scripts are never executed.
 - **Protected-token detection is incomplete.** Unknown identifiers may be missed. Human-reviewed path/category-scoped exact token mappings are supported; SkillTether does not generate or approve rename mappings automatically.
-- **Secret redaction is not a secret scanner.** Common credential shapes are redacted, but unfamiliar formats may pass through. Do not store credentials in skill content, policy files, or review notes.
+- **Secret scanning is heuristic and bounded.** `scan-secrets` recognizes selected provider token formats, private-key headers, bearer/basic credentials, URL user-info, cloud access-key identifiers, and non-placeholder credential assignments. It scans readable UTF-8 resources only and does not validate whether credentials are active. Binary/unsupported encodings, unknown token formats, and arbitrary high-entropy values can be missed; a clean scan is not proof of no secrets.
 - **Filesystem portability is checked, not guaranteed.** Common Windows-invalid path components and case/Unicode-normalization collisions are reported. This does not model every filesystem, Unicode equivalence rule, or race condition.
 - **Hostile-system isolation is not provided.** File and path protections reduce common risks, but SkillTether is not a sandbox for malicious operating-system inputs.
 - **Coverage is not a correctness proof.** Per-module coverage floors are not enforced, and platform-specific filesystem behavior still requires care.
@@ -187,7 +216,10 @@ GitHub Actions tests the suite on **Python 3.13 and 3.14 × Ubuntu, macOS, and W
 ## Documentation
 
 - [Quick start and CLI workflow](docs/usage.md)
+- [Recursive validation report schema](schemas/validation-batch-report.schema.json)
 - [Invariant manifest guidance](docs/invariants.md)
+- [Optional local PyTorch/NLI analysis](docs/semantic-analysis.md)
+- [Local SQLite history and backups](docs/local-history.md)
 - [Review evidence and approval gates](docs/review-audit.md)
 - [Specification boundary and reference-validator check](docs/spec-compatibility.md)
 - [Validation matrix](docs/validation-matrix.md)
@@ -205,6 +237,8 @@ GitHub Actions tests the suite on **Python 3.13 and 3.14 × Ubuntu, macOS, and W
 - [RFC 5646 — Tags for Identifying Languages](https://www.rfc-editor.org/rfc/rfc5646)
 - [IANA Language Subtag Registry](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry)
 - [JSON Schema](https://json-schema.org/)
+- [APSW documentation](https://rogerbinns.github.io/apsw/)
+- [PyTorch](https://pytorch.org/) and [Hugging Face Transformers](https://huggingface.co/docs/transformers)
 
 ## License
 

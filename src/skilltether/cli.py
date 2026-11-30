@@ -15,8 +15,12 @@ from pydantic import ValidationError
 from . import __version__
 from .analysis import inspect_package, load_policy, normalize_package_root, package_fingerprint
 from .compare import compare_packages, fingerprint_manifest, fingerprint_policy, load_invariant_manifest
-from .history import default_history_path, record_event
-from .models import Invariant, InvariantManifest
+from .discovery import discover_skill_packages
+from .history import backup_history, check_history, default_history_path, record_event
+from .models import (
+    Invariant, InvariantManifest, ValidationBatchReport, ValidationBatchSummary,
+    ValidationDiscoveryIssue, ValidationDiscoveryStatus, ValidationPackageResult, new_finding,
+)
 from .report import _redact_report, read_json_report, verify_report_signature, write_json_report, write_markdown_report
 from .signing import create_signing_key
 from .translation import HttpJsonAdapter, IdentityAdapter, translate_package
@@ -24,6 +28,7 @@ from .locale_tags import registry_file_date, validate_bcp47_tag
 from .static_analysis import _typescript_module_path
 from .reviewing import has_audited_approval, record_review
 from .invariant_language import classify_candidate, language_profile, suggested_target_markers
+from .secret_scan import scan_secret_indicators, secret_scan_is_incomplete
 
 NUMBER_PATTERN = re.compile(
     r"(?<![A-Za-z])(?:[<>]=?\s*)?\d+(?:[.,]\d+)?(?:\s*(?:%|seconds?|minutes?|hours?|days?|files?|tokens?))?",
@@ -48,6 +53,7 @@ def _approval_evidence_payload(report) -> dict:
         "source_locale": report.source_locale,
         "target_locale": report.target_locale,
         "invariant_manifest_fingerprint": report.invariant_manifest_fingerprint,
+        "semantic_model_fingerprint": report.semantic_model_fingerprint,
         "protected_policy_fingerprint": report.protected_policy_fingerprint,
         "source_fingerprint": report.source_fingerprint,
         "target_fingerprint": report.target_fingerprint,
@@ -77,6 +83,8 @@ def _approval_evidence_payload(report) -> dict:
 def _require_fresh_approval_evidence(
     report, source: Path, target: Path, manifest: InvariantManifest | None,
     policy_path: str | None,
+    semantic_analyzer=None,
+    semantic_model_fingerprint: str | None = None,
 ) -> None:
     """Reject reports whose machine-generated evidence differs from a fresh comparison."""
     current = compare_packages(
@@ -85,6 +93,8 @@ def _require_fresh_approval_evidence(
         manifest,
         target_locale=report.target_locale,
         policy_path=policy_path,
+        semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     if _approval_evidence_payload(report) != _approval_evidence_payload(current):
         raise ValueError(
@@ -92,6 +102,34 @@ def _require_fresh_approval_evidence(
             "packages, invariant manifest, and protected-token policy; rerun compare and "
             "record review decisions against the regenerated report."
         )
+
+
+def _load_semantic_analyzer(model_directory: str | None):
+    """Load an explicitly selected local PyTorch NLI model; never download weights."""
+    if not model_directory:
+        return None, None
+    from .semantic_torch import TorchNLIAnalyzer
+
+    analyzer = TorchNLIAnalyzer(model_directory)
+    return analyzer, analyzer.fingerprint
+
+
+def cmd_history_check(args: argparse.Namespace) -> int:
+    result = check_history(args.database)
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        print(
+            f"History integrity: {result['integrity']}; schema v{result['schema_version']}; "
+            f"SQLite {result['sqlite_version']}; journal={result['journal_mode']}; runs={result['runs']}"
+        )
+    return 0
+
+
+def cmd_history_backup(args: argparse.Namespace) -> int:
+    path = backup_history(args.out, args.database)
+    print(f"Private SQLite history backup created: {_terminal_safe(path)}")
+    return 0
 
 
 def _manifest_arg(path_value: str | None, source: Path) -> InvariantManifest | None:
@@ -128,6 +166,22 @@ def _fingerprint_path(root: Path) -> str:
     return package_fingerprint(inventory)
 
 
+def _fingerprint_approved_staging(root: Path) -> str:
+    """Fingerprint a staged approval package only after rejecting unsafe entries."""
+    inventory, findings, _texts = inspect_package(root)
+    blocking = [
+        item for item in findings
+        if item.severity in {"high", "critical"}
+    ]
+    if blocking:
+        codes = ", ".join(sorted({item.code for item in blocking}))
+        raise RuntimeError(
+            "Approved output fingerprint mismatch; staged package contains "
+            f"blocking inspection findings: {codes}"
+        )
+    return package_fingerprint(inventory)
+
+
 def _ensure_outputs_outside_packages(
     outputs: list[Path], packages: list[Path], *, label: str,
 ) -> list[Path]:
@@ -157,6 +211,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     node = shutil.which("node")
     tsc = shutil.which("tsc")
     python_supported = sys.version_info >= (3, 13)
+    import importlib.util
+    semantic_ml_available = all(
+        importlib.util.find_spec(module) is not None for module in ("torch", "transformers", "safetensors")
+    )
     checks = {
         "bash_sh": bool(shutil.which("bash") or shutil.which("sh")),
         "javascript": node is not None,
@@ -173,6 +231,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "canonicalization": "explicit-only",
         },
         "script_parsers": checks,
+        "semantic_analysis": {
+            "pytorch_nli_available": semantic_ml_available,
+            "model_loading": "explicit local directory only; downloads disabled",
+        },
         "checks_are_local": True,
     }
     if args.json:
@@ -191,20 +253,213 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "available" if available else "not installed"
             )
             print(f"  {name}: {label}")
+        ml_status = "available" if semantic_ml_available else "install skilltether[semantic-ml] to enable optional local NLI"
+        print(f"Optional local PyTorch NLI: {ml_status}")
         print("No network requests or package scripts are used by doctor.")
     return 0 if python_supported else 1
 
 
-def cmd_validate(args: argparse.Namespace) -> int:
-    _inventory, findings, _texts = inspect_package(args.package)
+_SECRET_SCAN_BLOCKER_CODES = {
+    "FILE_STAT_ERROR", "FILE_READ_ERROR", "FILE_TOO_LARGE", "PACKAGE_TOO_LARGE",
+    "FILE_IDENTITY_CHANGED", "SYMLINK_NOT_ALLOWED", "JUNCTION_NOT_ALLOWED", "SPECIAL_FILE_NOT_ALLOWED",
+    "SCRIPT_NOT_UTF8", "TEXT_RESOURCE_NOT_UTF8",
+}
+
+
+def _secret_scan_incomplete_findings(package_findings: list) -> list:
+    """Convert unsafe or unreadable inventory entries into redacted scan blockers."""
+    return [
+        new_finding(
+            "SECRET_SCAN_INCOMPLETE", "high", "secret_scan",
+            "A package entry could not be scanned as readable UTF-8 text.",
+            "Unreadable, oversized, unstable, symlink, or special-file entries were excluded from the secret scan.",
+            path=item.path,
+            source_line=item.source_line,
+            proposed_change="Resolve the package-inspection issue and rerun the local secret scan.",
+            requires_review=True,
+            analysis_method="deterministic",
+            uncertainty="high",
+        )
+        for item in package_findings if item.code in _SECRET_SCAN_BLOCKER_CODES
+    ]
+
+
+def cmd_scan_secrets(args: argparse.Namespace) -> int:
+    """Scan bounded readable UTF-8 package resources for common credential indicators."""
+    _inventory, package_findings, texts = inspect_package(args.package)
+    findings = scan_secret_indicators(texts)
+    incomplete = _secret_scan_incomplete_findings(package_findings)
+    findings.extend(incomplete)
     if args.json:
         print(json.dumps([item.model_dump(mode="json") for item in findings], indent=2, ensure_ascii=False))
     else:
         _show_findings(findings)
-    severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-    threshold = severity_rank[getattr(args, "fail_on", "high")]
-    return 1 if any(severity_rank[item.severity] >= threshold for item in findings) else 0
+        print("Scope: readable UTF-8 package resources only; binary and unsupported encodings are not searched.")
+        print("A clean result is not proof that the package contains no secrets.")
+    if incomplete or secret_scan_is_incomplete(findings):
+        return 2
+    return 1 if findings else 0
 
+
+_VALIDATION_SEVERITY_RANK = {
+    "info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4,
+}
+
+
+def _collect_validation_findings(package: str | Path, scan_secrets: bool) -> tuple[list, bool]:
+    """Collect one package's structural findings and optional local secret indicators."""
+    _inventory, package_findings, texts = inspect_package(package)
+    findings = list(package_findings)
+    secret_scan_incomplete = False
+    if scan_secrets:
+        secret_findings = scan_secret_indicators(texts)
+        incomplete_findings = _secret_scan_incomplete_findings(package_findings)
+        findings.extend(secret_findings)
+        findings.extend(incomplete_findings)
+        secret_scan_incomplete = (
+            bool(incomplete_findings) or secret_scan_is_incomplete(secret_findings)
+        )
+    return findings, secret_scan_incomplete
+
+
+def _validation_threshold(args: argparse.Namespace) -> int:
+    return _VALIDATION_SEVERITY_RANK[getattr(args, "fail_on", "high")]
+
+
+def _validate_recursive(args: argparse.Namespace) -> int:
+    root = normalize_package_root(args.package)
+    discovery = discover_skill_packages(root)
+    threshold = _validation_threshold(args)
+    package_results: list[ValidationPackageResult] = []
+    passed = failed = errors = finding_count = 0
+
+    for package in discovery.packages:
+        relative = package.relative_to(root).as_posix() or "."
+        try:
+            findings, secret_scan_incomplete = _collect_validation_findings(
+                package, getattr(args, "scan_secrets", False),
+            )
+        except (OSError, ValueError, ValidationError, yaml.YAMLError, RuntimeError):
+            package_results.append(ValidationPackageResult(
+                path=relative,
+                status="error",
+                findings=[],
+                error="The package could not be inspected after discovery; rerun validation after checking filesystem access.",
+            ))
+            errors += 1
+            continue
+
+        finding_count += len(findings)
+        if secret_scan_incomplete:
+            package_results.append(ValidationPackageResult(
+                path=relative,
+                status="error",
+                findings=findings,
+                error="The credential-indicator scan was incomplete; this package was not considered fully audited.",
+            ))
+            errors += 1
+            continue
+
+        meets_threshold = any(
+            _VALIDATION_SEVERITY_RANK[item.severity] >= threshold
+            for item in findings
+        )
+        if meets_threshold:
+            package_results.append(ValidationPackageResult(
+                path=relative, status="fail", findings=findings,
+            ))
+            failed += 1
+        else:
+            package_results.append(ValidationPackageResult(
+                path=relative, status="pass", findings=findings,
+            ))
+            passed += 1
+
+    discovery_issues = [
+        ValidationDiscoveryIssue(
+            code=item.code, path=item.path, message=item.message,
+        )
+        for item in discovery.issues
+    ]
+    if not package_results:
+        discovery_issues.append(ValidationDiscoveryIssue(
+            code="DISCOVERY_NO_SKILL_PACKAGES_FOUND",
+            path=".",
+            message="No SKILL.md package was found beneath the requested directory.",
+        ))
+
+    exit_code = (
+        2 if not discovery.complete or errors or not package_results
+        else 1 if failed
+        else 0
+    )
+    report = ValidationBatchReport(
+        discovery=ValidationDiscoveryStatus(
+            complete=discovery.complete,
+            directories_scanned=discovery.directories_scanned,
+            issues=discovery_issues,
+        ),
+        packages=package_results,
+        summary=ValidationBatchSummary(
+            packages_discovered=len(package_results),
+            packages_validated=passed + failed,
+            passed=passed,
+            failed=failed,
+            errors=errors,
+            findings=finding_count,
+            exit_code=exit_code,
+        ),
+    )
+
+    if args.json:
+        print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
+    else:
+        summary = report.summary
+        print(
+            f"Discovered {summary.packages_discovered} package(s): "
+            f"{summary.passed} passed, {summary.failed} failed, {summary.errors} incomplete."
+        )
+        for item in report.packages:
+            print(
+                f"[{item.status.upper():5}] {_terminal_safe(item.path)} "
+                f"— {len(item.findings)} finding(s)"
+            )
+            if item.findings:
+                _show_findings(item.findings)
+            if item.error:
+                print(f"  Error: {_terminal_safe(item.error)}")
+        for issue in report.discovery.issues:
+            print(
+                f"[DISCOVERY] {_terminal_safe(issue.code)} "
+                f"{_terminal_safe(issue.path)} — {_terminal_safe(issue.message)}"
+            )
+        print(
+            "Discovery: "
+            f"{'complete' if report.discovery.complete else 'incomplete'} "
+            f"({report.discovery.directories_scanned} directories scanned)."
+        )
+        print(f"Exit status: {exit_code}")
+    return exit_code
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    if getattr(args, "recursive", False):
+        return _validate_recursive(args)
+
+    findings, secret_scan_incomplete = _collect_validation_findings(
+        args.package, getattr(args, "scan_secrets", False),
+    )
+    if args.json:
+        print(json.dumps([item.model_dump(mode="json") for item in findings], indent=2, ensure_ascii=False))
+    else:
+        _show_findings(findings)
+    threshold = _validation_threshold(args)
+    if secret_scan_incomplete:
+        return 2
+    return 1 if any(
+        _VALIDATION_SEVERITY_RANK[item.severity] >= threshold
+        for item in findings
+    ) else 0
 
 def _suggest_invariants(source_root: Path, source_locale: str, target_locale: str | None) -> InvariantManifest:
     _inventory, package_findings, texts = inspect_package(source_root)
@@ -371,9 +626,11 @@ def cmd_compare(args: argparse.Namespace) -> int:
     )
     report_outputs = checked_paths[:len(requested_outputs)]
     manifest = _manifest_arg(args.invariants, source)
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
     report = compare_packages(
         source, target, manifest, target_locale=args.target_locale,
-        policy_path=args.policy,
+        policy_path=args.policy, semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     write_json_report(report, report_outputs[0], signing_key=args.signing_key)
     if args.markdown:
@@ -393,6 +650,21 @@ def _validate_locale_tag(value: str) -> str:
             f"Locale {value!r} is not a well-formed BCP 47 language tag: {exc}. "
             "IANA registry membership and canonicalization are not checked."
         ) from None
+
+
+def _secret_scan_translation_preflight(texts: dict[str, str], package_findings: list) -> None:
+    """Block translation when an opt-in local credential scan finds indicators or is incomplete."""
+    findings = scan_secret_indicators(texts)
+    findings.extend(_secret_scan_incomplete_findings(package_findings))
+    if findings:
+        _show_findings(findings)
+        if secret_scan_is_incomplete(findings):
+            raise ValueError(
+                "Secret scan was incomplete; translation stopped before provider requests or candidate/report/history publication."
+            )
+        raise ValueError(
+            "Credential indicators found; translation stopped before provider requests or candidate/report/history publication."
+        )
 
 
 def cmd_translate(args: argparse.Namespace) -> int:
@@ -421,14 +693,19 @@ def cmd_translate(args: argparse.Namespace) -> int:
             raise ValueError("--endpoint is required with --adapter http-json")
         adapter = HttpJsonAdapter(args.endpoint)
 
+    # Load only after adapter consent/endpoint checks, but before any provider request or output.
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
     protected_patterns, explicit_tokens = load_policy(args.policy)
     source_inventory, target_inventory, changed = translate_package(
         source, output, adapter, args.source_locale, args.target_locale,
         protected_patterns=protected_patterns, explicit_tokens=explicit_tokens,
+        preflight=_secret_scan_translation_preflight if args.scan_secrets else None,
     )
     manifest = _manifest_arg(args.invariants, source)
     report = compare_packages(
         source, output, manifest, target_locale=args.target_locale, policy_path=args.policy,
+        semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     report.translation_provider = adapter.name
     write_json_report(report, report_path, signing_key=args.signing_key)
@@ -488,9 +765,13 @@ def cmd_approve(args: argparse.Namespace) -> int:
             label="Signing key",
         )
     report = read_json_report(report_path)
+    # Verify the report before loading any optional (potentially large) model weights.
     verify_report_signature(
         report, args.signing_key, require_signature=bool(args.signing_key),
     )
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
+    if semantic_model_fingerprint != report.semantic_model_fingerprint:
+        raise ValueError("Approval must use the exact same local semantic model as the comparison report")
     current_manifest = _manifest_arg(args.invariants, source)
     if fingerprint_manifest(current_manifest) != report.invariant_manifest_fingerprint:
         raise ValueError("Invariant manifest fingerprint differs from the reviewed report; rerun compare")
@@ -511,6 +792,8 @@ def cmd_approve(args: argparse.Namespace) -> int:
         raise ValueError("Candidate package changed after comparison; rerun compare before approval")
     _require_fresh_approval_evidence(
         report, source, target, current_manifest, args.policy,
+        semantic_analyzer=semantic_analyzer,
+        semantic_model_fingerprint=semantic_model_fingerprint,
     )
     if report.structural_status != "pass":
         raise ValueError("Structural validation failed. Fix the package and rerun comparison before approval.")
@@ -542,7 +825,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
         # Preserve a late-arriving symlink in the private staging tree. The
         # post-copy fingerprint check then rejects it without reading through it.
         shutil.copytree(target, temp_package, symlinks=True)
-        if _fingerprint_path(temp_package) != report.target_fingerprint:
+        if _fingerprint_approved_staging(temp_package) != report.target_fingerprint:
             raise RuntimeError("Approved output fingerprint mismatch; nothing was published")
         os.replace(temp_package, output)
     finally:
@@ -568,14 +851,36 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--json", action="store_true", help="print diagnostics as JSON")
     doctor.set_defaults(func=cmd_doctor)
 
-    validate = sub.add_parser("validate", help="validate SKILL.md metadata, structure, and local links")
+    validate = sub.add_parser("validate", help="validate a skill package or recursively discover nested Agent Skills")
     validate.add_argument("package")
-    validate.add_argument("--json", action="store_true", help="print findings as JSON")
+    validate.add_argument("--recursive", action="store_true", help="discover nested SKILL.md packages beneath PACKAGE (bounded; does not follow directory symlinks or junctions)")
+    validate.add_argument("--json", action="store_true", help="print findings as JSON; recursive mode emits a versioned batch report")
     validate.add_argument(
         "--fail-on", choices=["info", "low", "medium", "high", "critical"], default="high",
         help="minimum finding severity that returns exit status 1 (default: high)",
     )
+    validate.add_argument(
+        "--scan-secrets", action="store_true",
+        help="also report common credential indicators from readable UTF-8 resources (heuristic; values omitted)",
+    )
     validate.set_defaults(func=cmd_validate)
+
+    history_check = sub.add_parser("history-check", help="check the local APSW history database integrity")
+    history_check.add_argument("--database", help="SQLite history path (default: ~/.skilltether/history.sqlite3)")
+    history_check.add_argument("--json", action="store_true", help="print machine-readable diagnostics")
+    history_check.set_defaults(func=cmd_history_check)
+
+    history_backup = sub.add_parser("history-backup", help="create a private, consistent SQLite history backup")
+    history_backup.add_argument("--database", help="source history path (default: ~/.skilltether/history.sqlite3)")
+    history_backup.add_argument("--out", required=True, help="new backup file; existing files are never overwritten")
+    history_backup.set_defaults(func=cmd_history_backup)
+
+    scan_secrets = sub.add_parser(
+        "scan-secrets", help="scan readable UTF-8 package resources for common credential indicators",
+    )
+    scan_secrets.add_argument("package")
+    scan_secrets.add_argument("--json", action="store_true", help="print redacted findings as JSON")
+    scan_secrets.set_defaults(func=cmd_scan_secrets)
 
     init_manifest = sub.add_parser("init-manifest", help="suggest invariant candidates for human review")
     init_manifest.add_argument("source")
@@ -593,6 +898,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--out", required=True, help="JSON report path")
     compare.add_argument("--markdown", help="optional Markdown report path")
     compare.add_argument("--signing-key", help="optional private HMAC key; seals the JSON report")
+    compare.add_argument("--semantic-model", help="optional local multilingual NLI model directory; requires skilltether[semantic-ml]")
     compare.add_argument(
         "--fail-on-review", action="store_true",
         help="return exit code 1 when semantic findings require human review or meaning is unknown",
@@ -607,11 +913,16 @@ def build_parser() -> argparse.ArgumentParser:
     translate.add_argument("--adapter", choices=["identity", "http-json"], default="identity")
     translate.add_argument("--endpoint", help="provider-neutral JSON translation endpoint")
     translate.add_argument("--allow-remote", action="store_true", help="explicit consent to transmit eligible prose")
+    translate.add_argument(
+        "--scan-secrets", action="store_true",
+        help="scan the source locally and stop before translation if credential indicators are found or the scan is incomplete",
+    )
     translate.add_argument("--invariants")
     translate.add_argument("--policy")
     translate.add_argument("--report")
     translate.add_argument("--signing-key", help="optional private HMAC key; seals the JSON report")
     translate.add_argument("--history-db", help="optional local SQLite path (default: ~/.skilltether/history.sqlite3)")
+    translate.add_argument("--semantic-model", help="optional local multilingual NLI model directory; requires skilltether[semantic-ml]")
     translate.add_argument(
         "--fail-on-review", action="store_true",
         help="return exit code 1 when the generated report requires human review or meaning is unknown",
@@ -642,6 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--invariants", help="same invariant manifest used for comparison")
     approve.add_argument("--policy", help="same protected-token policy used for comparison")
     approve.add_argument("--signing-key", help="verify HMAC-sealed approval evidence; requires a signed report")
+    approve.add_argument("--semantic-model", help="same local NLI model directory used when creating the report")
     approve.set_defaults(func=cmd_approve)
     return parser
 

@@ -8,6 +8,7 @@ import re
 import unicodedata
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from .analysis import (
     MAX_MANIFEST_FILE_BYTES, MAX_POLICY_FILE_BYTES, extract_protected_tokens,
@@ -85,6 +86,8 @@ def compare_packages(
     *,
     target_locale: str | None = None,
     policy_path: str | Path | None = None,
+    semantic_analyzer: Any | None = None,
+    semantic_model_fingerprint: str | None = None,
 ) -> ComparisonReport:
     """Compare packages without executing their scripts or making network calls."""
     source_root = normalize_package_root(source)
@@ -92,6 +95,9 @@ def compare_packages(
     source_inventory, source_findings, source_text = inspect_package(source_root)
     target_inventory, target_findings, target_text = inspect_package(target_root)
     findings = [*source_findings, *target_findings]
+    if (semantic_analyzer is None) != (semantic_model_fingerprint is None):
+        raise ValueError("Semantic analyzer and model fingerprint must be supplied together")
+    semantic_analysis_count = 0
     patterns, explicit_tokens = load_policy(policy_path)
     policy_fingerprint = fingerprint_policy(policy_path)
     manifest_fingerprint = fingerprint_manifest(manifest)
@@ -530,6 +536,50 @@ def compare_packages(
                     uncertainty="high",
                 ))
 
+
+            # Optional local NLI is additional review evidence only. It never removes
+            # deterministic findings or mandatory human sign-off for critical rules.
+            if semantic_analyzer is not None and target_context is not None:
+                if semantic_analysis_count >= 128:
+                    raise ValueError("Local semantic analysis is limited to 128 invariant excerpts per comparison")
+                semantic_analysis_count += 1
+                source_excerpt = invariant.source_text or invariant.statement
+                assessment = semantic_analyzer.assess(source_excerpt, target_context)
+                entailment = assessment["bidirectional_entailment"]
+                contradiction = assessment["contradiction"]
+                if entailment < 0.75 or contradiction >= 0.25:
+                    findings.append(new_finding(
+                        "INVARIANT_MODEL_SEMANTIC_DIVERGENCE",
+                        "critical" if invariant.severity == "critical" else "high",
+                        "semantic_invariant",
+                        (
+                            f"Optional local NLI analysis raised a review signal for invariant {invariant.id!r} "
+                            f"(bidirectional entailment={entailment:.3f}, contradiction={contradiction:.3f})."
+                        ),
+                        (
+                            "The selected local model found weak bidirectional entailment or a contradiction signal. "
+                            "NLI scores are model-dependent and can be wrong across languages or domains; they are "
+                            "evidence for review, not a semantic verdict."
+                        ),
+                        path=invariant.source_path,
+                        source_line=invariant.source_lines[0] if invariant.source_lines else None,
+                        target_line=target_line,
+                        original_context=source_excerpt,
+                        target_context=target_context,
+                        proposed_change=(
+                            "Have a qualified reviewer compare the full source and target instructions, "
+                            "including surrounding prerequisites, examples, and safety conditions."
+                        ),
+                        requires_review=True,
+                        analysis_method="heuristic",
+                        uncertainty="high",
+                        severity_rationale=(
+                            "A locally configured NLI model reported possible semantic drift. The result remains "
+                            "high-uncertainty because model architecture, language coverage, and domain calibration "
+                            "are user-selected and are not correctness guarantees."
+                        ),
+                    ))
+
             numeric_expectations = set(invariant.expected_numbers)
             for expected in dict.fromkeys(invariant.required_tokens + invariant.expected_numbers):
                 if expected in numeric_expectations:
@@ -731,6 +781,7 @@ def compare_packages(
         source_locale=manifest.source_locale if manifest else None,
         target_locale=target_locale or (manifest.target_locale if manifest else None),
         invariant_manifest_fingerprint=manifest_fingerprint,
+        semantic_model_fingerprint=semantic_model_fingerprint,
         protected_policy_fingerprint=policy_fingerprint,
         source_fingerprint=package_fingerprint(source_inventory),
         target_fingerprint=package_fingerprint(target_inventory),
@@ -742,6 +793,7 @@ def compare_packages(
             "Semantic similarity is heuristic; this report does not prove equivalence or safety.",
             "External URLs are not fetched. Only local paths and detected in-document fragments are checked.",
             "The invariant manifest must be reviewed by a human; suggested invariants are not authoritative.",
+            *(["Optional local PyTorch NLI results are model-dependent review signals, not proof of semantic equivalence."] if semantic_model_fingerprint else []),
         ],
         findings=findings,
     )

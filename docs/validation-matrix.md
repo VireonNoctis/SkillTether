@@ -23,6 +23,21 @@ PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [CI run 4
 | Windows path portability | Reserved device name, forbidden character, trailing dot/space | Deterministic portability finding |
 | Unicode/case path collision | Two file paths share NFC + case-folded key | Critical normalized-path collision finding on case-sensitive hosts; aliasing hosts skip fixture |
 | Offline reviewer workbench | Load unsigned JSON, append a review event and export; attempt to edit signed report | Unsigned report edits are local and append-only; signed report remains read-only; content is rendered as text and no network/storage API is used |
+| Credential indicator detection | Synthetic provider token, private-key header, bearer/basic value, credential-bearing URL, cloud access-key identifier, and named credential assignment | Emit a location-only finding with the matched value omitted; do not validate or claim the credential is active |
+| Placeholder negatives | `your-api-key-here`, `${{DATABASE_PASSWORD}}`, `<set-at-deploy-time>`, ordinary bearer prose | Do not report documented placeholders or ordinary prose |
+| Secret scan file coverage | `.env`, `.pem`, `.key`, `.ini`, `.conf`, `.properties`, `.tf`, `.tfvars`, `.npmrc`, `id_rsa`, `id_ed25519`, and readable Markdown/script resources | Scan decoded UTF-8 content within package inventory bounds; binary and unsupported encodings remain out of scope |
+| Secret scan incomplete inventory | Oversized, unreadable, unstable, symlink, junction, special, or expected-text non-UTF-8 entry | Emit `SECRET_SCAN_INCOMPLETE` and exit 2; never silently claim a complete scan |
+| Secret value non-disclosure | Provider token, private-key marker, bearer token, credential assignment, or URL password | JSON and terminal findings include path/line/rule only; no matched value or source context is copied; package bytes remain unchanged |
+| Translation secret preflight | Source includes a credential indicator and `translate --scan-secrets` is supplied with a remote adapter | Stop before any adapter call, temporary candidate staging, report output, or SQLite history creation; verify source bytes are unchanged |
+| Recursive package-root boundary | Requested collection root itself contains SKILL.md and a descendant also contains SKILL.md | Validate only the root package; descendant remains a package resource and is not rediscovered |
+| Recursive package discovery order | Collection contains multiple valid packages under differently ordered directories | Discover in stable lexical order and emit stable package-relative paths |
+| Recursive symlink/junction directory | A collection contains a directory symlink or Windows junction that points to a skill outside the requested root | Do not traverse the link; set discovery complete=false, include a location-only issue, and return exit 2 |
+| Recursive discovery filesystem error | A discovered directory becomes unreadable or changes identity during enumeration | Report the affected relative path, mark discovery incomplete, and return exit 2 instead of silently omitting descendants |
+| Recursive traversal limits | More than 12 directory levels, 10,000 directories, or 1,000 skill packages are presented | Stop at the configured cap, report the appropriate discovery issue, and return exit 2; retain deterministic discovered prefix |
+| Recursive collection without packages | A directory contains no SKILL.md file | Emit DISCOVERY_NO_SKILL_PACKAGES_FOUND in the batch report and return exit 2 |
+| Recursive batch report schema | validate COLLECTION --recursive --json emits a versioned package report with a nested finding | Validate against validation-batch-report.schema.json and the canonical comparison finding definition; absolute host paths are absent |
+| Recursive validation immutability | A package collection contains valid and invalid SKILL.md files | Preserve every source byte; validation and optional secret scanning must be read-only |
+| Single-package CLI compatibility | Run existing validate PACKAGE --json without --recursive | Continue emitting the existing JSON findings array, not the recursive batch-report object |
 
 | Test class | Example | Expected result |
 |---|---|---|
@@ -44,11 +59,16 @@ PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [CI run 4
 | Python and OS matrix | Python 3.13/3.14 × Ubuntu/macOS/Windows | Full pytest suite, coverage report, schema/policy checks, and bundled fixtures run on all six combinations; aggregate 80% floor is enforced only on Linux |
 | Invariant manifest output path | Destination is inside source, already exists, is a symlink, or appears during publication | Refuse write; preserve source and destination target |
 | Approval output symlink | Requested approved-output path is a final-component symlink, including a broken symlink | Refuse approval before report access or publication |
+| Approval staging junction race | A directory junction is introduced into the candidate after report freshness checks but before staging finishes | Re-inspect staged package; reject `JUNCTION_NOT_ALLOWED` before `os.replace`; clean temporary staging and leave approved output absent |
 | Approval report input symlink | Report argument is a symlink to an otherwise valid JSON report | Reject with the bounded-reader regular-file error; do not resolve/follow the final-component symlink |
 | Invariant suggestion examples | Fenced, indented, or recognized HTML code examples contain imperative words/numbers | Do not emit those code-example lines as invariant candidates; candidates remain unreviewed |
 | Numeric fact vs. numeric constraint | A factual sentence contains a number but no limit/action/modality/negation/conditional cue | Do not suggest it solely because a digit is present; retain explicit numeric limits and action-oriented numeric rules |
 | Binary asset/key bytes on Windows | File contains CRLF and `0x1A` bytes | Binary-mode descriptors preserve exact bytes for fingerprints, package limits, and signing-key verification |
 | Package root symlink | A package directory is reached through a symlink alias | Reject the root alias before reading package content |
+| Package root junction | A package root is a Windows directory junction that resolves to an otherwise valid skill directory | Reject with a directory-junction error before resolving or inventorying the target |
+| Nested package junction | A package contains a Windows directory junction to another directory with resources or SKILL.md | Emit critical `JUNCTION_NOT_ALLOWED`; remove the entry from traversal and do not inventory descendant files |
+| Secret scan junction incompleteness | A package contains a nested directory junction with an otherwise matching credential indicator | Emit `SECRET_SCAN_INCOMPLETE` and return exit 2; do not claim the unvisited subtree was clean |
+| Translation source junction | A source package contains a nested Windows directory junction | Fail during source preflight before temporary candidate staging or adapter invocation |
 | Package resource integrity | Same-path binary asset differs by byte hash | Review-required resource-change finding |
 | Package permission integrity | Script executable bit changes while bytes remain equal | Package fingerprint changes and review-required file-mode finding |
 | Resource exhaustion | Aggregate package bytes or directory count exceeds limit | Inspection fails closed without unbounded reads |

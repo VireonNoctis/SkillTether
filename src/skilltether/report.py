@@ -152,6 +152,7 @@ def write_markdown_report(report: ComparisonReport, path: str | Path) -> Path:
         f"- Semantic status: **{report.semantic_status}**",
         f"- Translation provider: {_markdown_escape(report.translation_provider or '(not recorded)')}",
         f"- Invariant manifest fingerprint: {report.invariant_manifest_fingerprint or '(not supplied)'}",
+        f"- Semantic model fingerprint: {report.semantic_model_fingerprint or '(not used)'}",
         f"- Protected policy fingerprint: {report.protected_policy_fingerprint}",
         f"- Report integrity: {report.integrity_algorithm or 'unsigned'}",
         f"- Findings: {len(report.findings)}", "",

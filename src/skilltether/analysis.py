@@ -49,7 +49,17 @@ READABLE_SUFFIXES = TEXT_SUFFIXES | {
     ".py", ".sh", ".bash", ".js", ".cjs", ".mjs", ".ts",
     ".json", ".yaml", ".yml", ".toml", ".xml", ".html", ".css", ".sql",
     ".ps1", ".psm1", ".psd1", ".bat", ".env", ".tsx", ".mts", ".cts",
+    ".pem", ".key", ".ini", ".cfg", ".conf", ".cnf", ".properties", ".tf", ".tfvars", ".envrc", ".netrc",
 }
+READABLE_SECRET_FILENAMES = {
+    ".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass",
+    ".my.cnf", ".dockerconfigjson", "credentials", "id_rsa", "id_ecdsa",
+    "id_ed25519", "id_dsa",
+}
+def _is_readable_secret_filename(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in READABLE_SECRET_FILENAMES or lowered.startswith(".env.")
+
 def _normalized_skill_name(value: str) -> str:
     """Return the NFKC comparison form without rewriting package metadata."""
     return unicodedata.normalize("NFKC", value.strip())
@@ -90,13 +100,21 @@ def package_fingerprint(files: dict[str, FileFingerprint]) -> str:
     return digest.hexdigest()
 
 
+def _is_directory_junction(path: str | Path) -> bool:
+    """Detect Windows directory junctions without treating them as ordinary directories."""
+    isjunction = getattr(os.path, "isjunction", None)
+    return bool(isjunction and isjunction(path))
+
+
 def normalize_package_root(root: str | Path) -> Path:
-    """Resolve a package directory while rejecting a symlink at the root itself."""
+    """Resolve a package directory while rejecting a symlink or junction at the root."""
     requested = Path(root).expanduser()
     lexical = Path(os.path.abspath(requested))
     root_stat = lexical.lstat()
     if stat.S_ISLNK(root_stat.st_mode):
         raise ValueError("Package root must not be a symbolic link")
+    if _is_directory_junction(lexical):
+        raise ValueError("Package root must not be a directory junction")
     resolved = lexical.resolve(strict=True)
     if not resolved.is_dir():
         raise ValueError(f"Package root is not a directory: {resolved}")
@@ -171,6 +189,16 @@ def inspect_package(root: str | Path) -> tuple[dict[str, FileFingerprint], list,
                     "Symbolic links can escape the package boundary or change between inspection and export.",
                     path=item.relative_to(root_path).as_posix(),
                     proposed_change="Replace the symlink with a regular in-package resource.",
+                ))
+            elif _is_directory_junction(item):
+                findings.append(new_finding(
+                    "JUNCTION_NOT_ALLOWED", "critical", "package_integrity",
+                    "Package contains a Windows directory junction.",
+                    "Directory junctions can redirect traversal outside the package boundary and must not be treated as ordinary package directories.",
+                    path=item.relative_to(root_path).as_posix(),
+                    proposed_change="Replace the junction with a regular in-package directory.",
+                    analysis_method="deterministic",
+                    uncertainty="none",
                 ))
             else:
                 safe_dirs.append(dirname)
@@ -300,7 +328,7 @@ def inspect_package(root: str | Path) -> tuple[dict[str, FileFingerprint], list,
             try:
                 text = data.decode("utf-8")
                 encoding = "utf-8"
-                if path.suffix.lower() in READABLE_SUFFIXES:
+                if path.suffix.lower() in READABLE_SUFFIXES or _is_readable_secret_filename(path.name):
                     texts[rel] = text
             except UnicodeDecodeError:
                 suffix = path.suffix.lower()
@@ -312,7 +340,7 @@ def inspect_package(root: str | Path) -> tuple[dict[str, FileFingerprint], list,
                         path=rel, proposed_change="Restore the intended encoding or explicitly mark this as a binary asset.",
                         requires_review=True,
                     ))
-                elif suffix in READABLE_SUFFIXES and rel != "SKILL.md":
+                elif (suffix in READABLE_SUFFIXES or _is_readable_secret_filename(path.name)) and rel != "SKILL.md":
                     findings.append(new_finding(
                         "TEXT_RESOURCE_NOT_UTF8", "high", "resource_validation",
                         "A text resource expected to be readable is not valid UTF-8.",
