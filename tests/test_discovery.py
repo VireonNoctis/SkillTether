@@ -435,7 +435,11 @@ def test_descriptor_open_rejects_a_changed_directory_identity(
 
     root = tmp_path / "workspace"
     root.mkdir()
-    actual = os.fstat(os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        actual = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
     changed = SimpleNamespace(
         st_mode=actual.st_mode,
         st_dev=actual.st_dev,
