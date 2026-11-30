@@ -157,6 +157,10 @@ class TorchNLIAnalyzer:
                 raise ValueError("NLI model must expose distinct entailment and contradiction labels")
             self._model.to("cpu")
             self._model.eval()
+            # Detect replacement or mutation while Transformers reads the local files.
+            _model_root, loaded_fingerprint = fingerprint_model_directory(self.model_directory)
+            if loaded_fingerprint != self.fingerprint:
+                raise ValueError("Semantic model files changed while the model was loading")
         except Exception as exc:
             raise RuntimeError(
                 f"Unable to load the local NLI model ({exc.__class__.__name__}); "

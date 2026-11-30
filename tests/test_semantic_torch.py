@@ -74,8 +74,8 @@ def _compare_with_fake_nli(tmp_path: Path, analyzer: _FakeNLI):
     for package, sentence in ((source, source_sentence), (target, target_sentence)):
         package.mkdir(parents=True)
         (package / "SKILL.md").write_text(
-            f"---\\nname: sample-skill\\ndescription: NLI test skill.\\n---\\n\\n"
-            f"# Instructions\\n\\n{sentence}\\n",
+            f"---\nname: sample-skill\ndescription: NLI test skill.\n---\n\n"
+            f"# Instructions\n\n{sentence}\n",
             encoding="utf-8",
         )
     invariant = Invariant(
@@ -153,7 +153,7 @@ def test_compare_requires_semantic_analyzer_and_fingerprint_as_a_pair(tmp_path: 
     for package in (source, target):
         package.mkdir(parents=True)
         (package / "SKILL.md").write_text(
-            "---\\nname: sample-skill\\ndescription: Pair validation.\\n---\\n\\nInstructions.\\n",
+            "---\nname: sample-skill\ndescription: Pair validation.\n---\n\nInstructions.\n",
             encoding="utf-8",
         )
     with pytest.raises(ValueError, match="must be supplied together"):
