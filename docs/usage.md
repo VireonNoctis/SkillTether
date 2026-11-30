@@ -20,18 +20,30 @@ skilltether doctor --json
 
 `doctor` reports the active Python version and support status, the date of the bundled IANA language-subtag registry snapshot, and whether optional local script parsers are available. It performs local availability checks only: it does not make network requests, install parsers, inspect private credentials, or execute package scripts. Missing optional parsers are informational; the command returns a failure only when Python is below the supported 3.13 minimum.
 
-## Validate a package
+## Validate one package or a skill collection
 
 ~~~sh
 skilltether validate ./sample-skill
 skilltether validate ./sample-skill --json
 skilltether validate ./sample-skill --fail-on low
+
+# Validate every discovered skill beneath a collection root
+skilltether validate ./skills --recursive
+skilltether validate ./skills --recursive --json
+skilltether validate ./skills --recursive --scan-secrets
 ~~~
 
-A skill directory must contain a readable UTF-8 SKILL.md beginning with a closed YAML frontmatter block. `--fail-on` accepts `info`, `low`, `medium`, `high`, or `critical` and returns exit status 1 when any finding meets or exceeds that severity; the default is `high`, preserving existing exit behavior. `--json` continues to emit the findings array for scripts and automation. The base Agent Skills contract requires non-empty name and description. The name must be lowercase kebab-case, at most 64 characters, and match the package directory name. The package root itself may not be a symlink alias, and symlinked entries inside the package are rejected; symlinks in parent path components are resolved normally. The implementation also checks optional compatibility and metadata types, local links, fragments, and bounded input sizes.
+A single skill directory must contain a readable UTF-8 **SKILL.md** beginning with a closed YAML frontmatter block. **--fail-on** accepts **info**, **low**, **medium**, **high**, or **critical** and returns exit status 1 when any finding meets or exceeds that severity; the default is **high**, preserving existing exit behavior. In single-package mode, **--json** continues to emit the findings array used by existing scripts.
 
-External HTTP(S) links are preserved but are not fetched. Scripts and other assets are never executed.
+**--recursive** accepts either one package root or a directory containing multiple skill packages. If the requested root contains **SKILL.md**, it is validated as one package and discovery does not descend into its resource directories. Otherwise, SkillTether searches descendants in deterministic lexical order and stops at the first **SKILL.md** in each branch; a package's descendants belong to that package and are not rediscovered as nested packages.
 
+Recursive discovery is bounded to **12 directory levels, 10,000 directories, and 1,000 packages**. Directory symlinks are never traversed. An unreadable or changing directory, an unresolved directory symlink, or an exceeded limit marks discovery incomplete and returns exit status **2** rather than presenting a partial collection as clean. A collection with no discovered **SKILL.md** also returns **2**. Package findings meeting **--fail-on** return **1**; a complete scan with no finding at or above the selected threshold returns **0**.
+
+In recursive mode, **--json** emits a versioned batch report rather than changing the single-package array contract. It contains package-relative paths, each package's findings and status, discovery completeness and issues, and aggregate counts. Its contract is [validation-batch-report.schema.json](../schemas/validation-batch-report.schema.json). Absolute host paths are not emitted in the report.
+
+The base Agent Skills contract requires non-empty **name** and **description**. The name must use lowercase Unicode alphanumeric characters and single hyphen separators, be at most 64 characters, and match the package directory name. The package root itself may not be a symlink alias, and symlinked entries inside a package are rejected; symlinks in parent path components are resolved normally. The implementation also checks optional compatibility and metadata types, local links, fragments, and bounded input sizes.
+
+External HTTP(S) links are preserved but are not fetched. Scripts and other assets are never executed. Source packages are inspected without being rewritten.
 ## Scan for credential indicators
 
 ~~~sh
