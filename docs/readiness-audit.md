@@ -107,7 +107,6 @@ These checks require the current PR-head matrix to pass before being treated as 
 ## Highest-priority remaining work
 
 ### P1 — Release correctness
-- Recursive-discovery and batch-report verification completed on the full Python 3.13/3.14 × Ubuntu/macOS/Windows matrix in [CI run #1018](https://github.com/VireonNoctis/SkillTether/actions/runs/46389219478). POSIX no-follow directory opens, the Windows identity-check fallback, symlink/junction refusal, traversal exit-2 behavior, and batch-report consistency rejections all passed; do not infer semantic equivalence from these structural checks.
 - Keep the Linux/macOS/Windows suite and pinned reference-validator smoke job green; continue expanding branch coverage around filesystem error handling, CLI approval gates, and Markdown/parser edge cases.
 - Expand the multilingual labelled corpus beyond the eleven current primary-language profiles. The 55-positive fixture reports exact-match metrics by language and rule family, but additional dialect, regional, script, and naturalistic skill examples are needed before estimating production precision/recall.
 - Review approval/export behavior against adversarial source/target/manifest/report path changes; retain the existing symlink-race and fingerprint gates.
