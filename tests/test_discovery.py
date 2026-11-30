@@ -47,7 +47,7 @@ def test_discovery_finds_packages_in_deterministic_order_and_stops_at_boundaries
         "skills/zeta-skill",
     ]
     assert result.complete is True
-    assert result.issues == []
+    assert result.issues == ()
 
 
 def test_package_root_is_returned_without_discovering_nested_resources(tmp_path: Path) -> None:
