@@ -277,3 +277,35 @@ def test_single_package_validate_json_shape_remains_a_findings_array(
 
     assert status == 0
     assert isinstance(payload, list)
+
+
+def test_recursive_validation_json_conforms_to_versioned_schema(
+    tmp_path: Path, capsys,
+) -> None:
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
+    root = tmp_path / "workspace"
+    make_skill(root / "invalid-skill", description="")
+
+    status = main(["validate", str(root), "--recursive", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    repository_root = Path(__file__).resolve().parents[1]
+    batch_schema = json.loads(
+        (repository_root / "schemas" / "validation-batch-report.schema.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    comparison_schema = json.loads(
+        (repository_root / "schemas" / "comparison-report.schema.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    registry = Registry().with_resource(
+        comparison_schema["$id"],
+        Resource.from_contents(comparison_schema),
+    )
+
+    assert status == 1
+    Draft202012Validator.check_schema(batch_schema)
+    Draft202012Validator(batch_schema, registry=registry).validate(report)
