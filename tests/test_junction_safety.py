@@ -98,3 +98,29 @@ def test_translation_rejects_junction_before_candidate_staging(
 
     assert not copy_attempted
     assert not output.exists()
+
+
+def test_secret_scan_marks_junction_inventory_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    import json
+
+    package = make_skill(tmp_path / "sample-skill")
+    junction = package / "linked-secrets"
+    junction.mkdir()
+    (junction / ".env").write_text(
+        "API_TOKEN=ghp_" + "Z" * 36 + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        analysis,
+        "_is_directory_junction",
+        lambda path: Path(path) == junction,
+    )
+
+    status = main(["scan-secrets", str(package), "--json"])
+    findings = json.loads(capsys.readouterr().out)
+
+    assert status == 2
+    assert any(item["code"] == "SECRET_SCAN_INCOMPLETE" for item in findings)
+    assert not any(item["code"] == "SECRET_PROVIDER_TOKEN" for item in findings)
