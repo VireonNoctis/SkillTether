@@ -78,6 +78,17 @@ def _read_directory(
         for entry in entries:
             child = path / entry.name
             try:
+                if entry.is_junction():
+                    # Windows junctions are reparse points, not symbolic links.
+                    # Treat them as incomplete rather than descending into a
+                    # directory that may escape the requested collection root.
+                    issues.append(DiscoveryIssue(
+                        "DISCOVERY_JUNCTION_DIRECTORY",
+                        _relative_path(child, root),
+                        "A directory junction was skipped; discovery never follows junctions.",
+                    ))
+                    continue
+
                 if entry.is_symlink():
                     # Stat the link target only to distinguish a directory link;
                     # never enumerate or open the linked directory.
