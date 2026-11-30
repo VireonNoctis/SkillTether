@@ -28,7 +28,11 @@ def fingerprint_model_directory(model_directory: str | Path) -> tuple[Path, str]
         root_info = root.lstat()
     except OSError as exc:
         raise ValueError(f"Unable to inspect local semantic model ({exc.__class__.__name__})") from None
-    if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+    if (
+        stat.S_ISLNK(root_info.st_mode)
+        or (hasattr(os.path, "isjunction") and os.path.isjunction(root))
+        or not stat.S_ISDIR(root_info.st_mode)
+    ):
         raise ValueError("Semantic model must be a real local directory, not a symlink or file")
 
     entries: list[tuple[str, Path, os.stat_result]] = []
@@ -48,8 +52,10 @@ def fingerprint_model_directory(model_directory: str | Path) -> tuple[Path, str]
                 info = child.stat(follow_symlinks=False)
             except OSError as exc:
                 raise ValueError(f"Unable to inspect semantic model entry ({exc.__class__.__name__})") from None
-            if stat.S_ISLNK(info.st_mode):
-                raise ValueError("Semantic model directory must not contain symlinks")
+            if stat.S_ISLNK(info.st_mode) or (
+                hasattr(os.path, "isjunction") and os.path.isjunction(path)
+            ):
+                raise ValueError("Semantic model directory must not contain symlinks or junctions")
             if stat.S_ISDIR(info.st_mode):
                 if depth + 1 > MAX_MODEL_DEPTH:
                     raise ValueError("Semantic model directory exceeds the depth limit")
@@ -84,11 +90,29 @@ def fingerprint_model_directory(model_directory: str | Path) -> tuple[Path, str]
             raise ValueError(f"Unable to safely open semantic model file ({exc.__class__.__name__})") from None
         try:
             actual = os.fstat(descriptor)
+            try:
+                current_path = os.stat(path, follow_symlinks=False)
+            except OSError as exc:
+                raise ValueError(
+                    f"Unable to recheck semantic model file ({exc.__class__.__name__})"
+                ) from None
+            path_identity_changed = (
+                not stat.S_ISREG(current_path.st_mode)
+                or current_path.st_dev != observed.st_dev
+                or current_path.st_ino != observed.st_ino
+            )
+            # Windows' fstat file identity can differ from path-stat identity on
+            # some supported runner/filesystem combinations. Compare the current
+            # no-follow path identity to the original snapshot there, while POSIX
+            # also verifies the opened descriptor identity.
+            descriptor_identity_changed = os.name != "nt" and (
+                actual.st_dev != observed.st_dev or actual.st_ino != observed.st_ino
+            )
             if (
-                not stat.S_ISREG(actual.st_mode)
-                or actual.st_dev != observed.st_dev
-                or actual.st_ino != observed.st_ino
+                path_identity_changed
+                or not stat.S_ISREG(actual.st_mode)
                 or actual.st_size != observed.st_size
+                or descriptor_identity_changed
             ):
                 raise ValueError("Semantic model file changed during fingerprinting")
             with os.fdopen(descriptor, "rb", closefd=False) as stream:

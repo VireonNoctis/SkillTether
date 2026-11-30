@@ -683,8 +683,6 @@ def cmd_translate(args: argparse.Namespace) -> int:
         guarded_paths, [source, output], label="Report/history/signing-key",
     )
     report_path, history_path = output_paths[:2]
-    # Validate/load the explicitly requested local model before any provider call or candidate write.
-    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
     if args.adapter == "identity":
         adapter = IdentityAdapter()
         print("Using the identity adapter: no prose will be translated; this exercises the safe pipeline only.")
@@ -695,6 +693,8 @@ def cmd_translate(args: argparse.Namespace) -> int:
             raise ValueError("--endpoint is required with --adapter http-json")
         adapter = HttpJsonAdapter(args.endpoint)
 
+    # Load only after adapter consent/endpoint checks, but before any provider request or output.
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
     protected_patterns, explicit_tokens = load_policy(args.policy)
     source_inventory, target_inventory, changed = translate_package(
         source, output, adapter, args.source_locale, args.target_locale,
@@ -765,12 +765,13 @@ def cmd_approve(args: argparse.Namespace) -> int:
             label="Signing key",
         )
     report = read_json_report(report_path)
-    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
-    if semantic_model_fingerprint != report.semantic_model_fingerprint:
-        raise ValueError("Approval must use the exact same local semantic model as the comparison report")
+    # Verify the report before loading any optional (potentially large) model weights.
     verify_report_signature(
         report, args.signing_key, require_signature=bool(args.signing_key),
     )
+    semantic_analyzer, semantic_model_fingerprint = _load_semantic_analyzer(args.semantic_model)
+    if semantic_model_fingerprint != report.semantic_model_fingerprint:
+        raise ValueError("Approval must use the exact same local semantic model as the comparison report")
     current_manifest = _manifest_arg(args.invariants, source)
     if fingerprint_manifest(current_manifest) != report.invariant_manifest_fingerprint:
         raise ValueError("Invariant manifest fingerprint differs from the reviewed report; rerun compare")
