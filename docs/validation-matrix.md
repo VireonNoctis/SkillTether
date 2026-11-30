@@ -29,6 +29,15 @@ PR #7 code/test head `7208dc6079972fa3636cc9f35468b97d2024fe36` passed [CI run 4
 | Secret scan incomplete inventory | Oversized, unreadable, unstable, symlink, special, or expected-text non-UTF-8 entry | Emit `SECRET_SCAN_INCOMPLETE` and exit 2; never silently claim a complete scan |
 | Secret value non-disclosure | Provider token, private-key marker, bearer token, credential assignment, or URL password | JSON and terminal findings include path/line/rule only; no matched value or source context is copied; package bytes remain unchanged |
 | Translation secret preflight | Source includes a credential indicator and `translate --scan-secrets` is supplied with a remote adapter | Stop before any adapter call, temporary candidate staging, report output, or SQLite history creation; verify source bytes are unchanged |
+| Recursive package-root boundary | Requested collection root itself contains SKILL.md and a descendant also contains SKILL.md | Validate only the root package; descendant remains a package resource and is not rediscovered |
+| Recursive package discovery order | Collection contains multiple valid packages under differently ordered directories | Discover in stable lexical order and emit stable package-relative paths |
+| Recursive symlink directory | A collection contains a directory symlink that points to a skill outside the requested root | Do not traverse the link; set discovery complete=false, include a location-only issue, and return exit 2 |
+| Recursive discovery filesystem error | A discovered directory becomes unreadable or changes identity during enumeration | Report the affected relative path, mark discovery incomplete, and return exit 2 instead of silently omitting descendants |
+| Recursive traversal limits | More than 12 directory levels, 10,000 directories, or 1,000 skill packages are presented | Stop at the configured cap, report the appropriate discovery issue, and return exit 2; retain deterministic discovered prefix |
+| Recursive collection without packages | A directory contains no SKILL.md file | Emit DISCOVERY_NO_SKILL_PACKAGES_FOUND in the batch report and return exit 2 |
+| Recursive batch report schema | validate COLLECTION --recursive --json emits a versioned package report with a nested finding | Validate against validation-batch-report.schema.json and the canonical comparison finding definition; absolute host paths are absent |
+| Recursive validation immutability | A package collection contains valid and invalid SKILL.md files | Preserve every source byte; validation and optional secret scanning must be read-only |
+| Single-package CLI compatibility | Run existing validate PACKAGE --json without --recursive | Continue emitting the existing JSON findings array, not the recursive batch-report object |
 
 | Test class | Example | Expected result |
 |---|---|---|
