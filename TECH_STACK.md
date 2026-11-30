@@ -6,8 +6,8 @@
 
 | Language | Bytes | Share |
 | --- | ---: | ---: |
-| Python | 332,893 | 94.1% |
-| HTML | 21,009 | 5.9% |
+| Python | 462,011 | 94.0% |
+| HTML | 29,358 | 6.0% |
 
 _Language source: GitHub Linguist. Percentages describe repository composition, not individual authorship._
 
