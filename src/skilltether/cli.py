@@ -133,6 +133,22 @@ def _fingerprint_path(root: Path) -> str:
     return package_fingerprint(inventory)
 
 
+def _fingerprint_approved_staging(root: Path) -> str:
+    """Fingerprint a staged approval package only after rejecting unsafe entries."""
+    inventory, findings, _texts = inspect_package(root)
+    blocking = [
+        item for item in findings
+        if item.severity in {"high", "critical"}
+    ]
+    if blocking:
+        codes = ", ".join(sorted({item.code for item in blocking}))
+        raise RuntimeError(
+            "Approved output fingerprint mismatch; staged package contains "
+            f"blocking inspection findings: {codes}"
+        )
+    return package_fingerprint(inventory)
+
+
 def _ensure_outputs_outside_packages(
     outputs: list[Path], packages: list[Path], *, label: str,
 ) -> list[Path]:
@@ -754,7 +770,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
         # Preserve a late-arriving symlink in the private staging tree. The
         # post-copy fingerprint check then rejects it without reading through it.
         shutil.copytree(target, temp_package, symlinks=True)
-        if _fingerprint_path(temp_package) != report.target_fingerprint:
+        if _fingerprint_approved_staging(temp_package) != report.target_fingerprint:
             raise RuntimeError("Approved output fingerprint mismatch; nothing was published")
         os.replace(temp_package, output)
     finally:
