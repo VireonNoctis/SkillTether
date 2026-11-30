@@ -200,4 +200,5 @@ The consolidated PR #8 branch now independently rejects Windows directory juncti
 - Nested junctions produce a critical `JUNCTION_NOT_ALLOWED` finding and are removed from the `os.walk` directory list before descendant enumeration.
 - Translation stops during source preflight, before candidate staging or adapter calls.
 - The local credential scanner classifies a junction subtree as incomplete via `SECRET_SCAN_INCOMPLETE` and returns exit status 2 rather than claiming the subtree is clean.
+- Approval export re-inspects the staged package for high/critical findings before publication. A junction injected after freshness checks is rejected with no approved output published.
 - Cross-platform tests simulate junctions on all runners, so the control flow is exercised even where native Windows junction creation is unavailable. The actual Windows API behavior still receives CI coverage on Windows.
