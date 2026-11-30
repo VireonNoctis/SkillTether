@@ -110,3 +110,13 @@ The current PR #8 head `1e89f776d6d7423441321bd9808f144c0836b8a4` passed [GitHub
 - Analysis and CLI: `analysis.py` 87% on POSIX / 86% on Windows; `cli.py` 87% across the matrix.
 - Added junction and staged-approval race regressions passed in all six OS/Python combinations.
 - PR #9 has been closed after its changes were incorporated into PR #8. PR #8 remains open and mergeable.
+
+
+## APSW-backed SQLite and optional PyTorch NLI
+
+- Local run history now uses APSW with its bundled SQLite library and a versioned STRICT schema. Existing unversioned `translation_runs` databases migrate transactionally; existing row IDs and metadata are preserved, and invalid legacy rows roll back without losing the old table.
+- SQLite connections use WAL, a five-second busy timeout, full synchronous durability, trusted-schema restrictions, secure-delete, and private POSIX database/sidecar permissions. Database-level update/delete triggers make the metadata history append-only through ordinary SQL operations.
+- `skilltether history-check` runs SQLite integrity/schema checks. `skilltether history-backup --out FILE` uses the SQLite online backup API and refuses to overwrite a destination. History stores hashes and bounded metadata only; it is not cryptographically tamper-evident.
+- Optional `skilltether[semantic-ml]` installs PyTorch, Transformers, safetensors, and Accelerate. The default CLI does not import these libraries. `compare`, `translate`, and `approve` accept a user-supplied local model directory through `--semantic-model`; remote model IDs/downloads and pickle-based weights are disabled.
+- The NLI backend evaluates both entailment directions and contradiction for no more than 128 already-located invariant excerpts. The model directory is bounded, file-fingerprinted, rechecked after load, and recorded in comparison reports. Divergence findings are heuristic/high-uncertainty; strong NLI scores cannot waive deterministic findings or the critical human-review gate.
+- Cross-platform CI exercises APSW storage and model-directory fingerprinting and fake-analyzer comparison integration without installing the heavyweight optional ML extra. Actual model quality, multilingual calibration, and semantic equivalence are not claimed.

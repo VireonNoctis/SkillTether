@@ -65,3 +65,12 @@ Remote services can receive eligible prose only after the user explicitly config
 ## Status semantics
 
 Structural check outcomes and semantic-review outcomes are kept distinct. Deterministic findings report a specific detected mismatch; heuristic findings can be false positives or misses; the absence of a finding is not proof of equivalence. Human review and scenario testing remain necessary for critical or ambiguous instructions. Never collapse these signals into a single “safe translation” bit.
+
+
+## APSW-backed local history
+
+The metadata history subsystem now uses APSW and the SQLite library bundled in its package wheel. The schema is a versioned STRICT table, with transactional migration from the earlier unversioned table, application/version IDs, append-only update/delete triggers, WAL, a five-second busy timeout, full synchronous durability, and private local file modes. `history-check` runs integrity/schema checks; `history-backup` uses SQLite's online backup API. The history table still contains fingerprints and bounded run metadata only. It is not a cryptographically tamper-evident audit log and should live on a local filesystem.
+
+## Optional local semantic-analysis backend
+
+The optional `semantic_torch.py` backend loads a user-supplied multilingual NLI model from a local directory only. It fingerprints the directory, requires safe safetensors weights, disables remote code and downloads, and bounds model files, excerpt length, token count, and invariant count. It runs bidirectional entailment/contradiction against already-located invariant excerpts. Its findings are heuristic and high-uncertainty; deterministic checks and critical human sign-off remain authoritative. The model fingerprint is included in reports and rechecked during approval.
