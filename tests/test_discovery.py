@@ -344,6 +344,7 @@ class _FakeDirectoryEntry:
         self.name = name
         self.symlink = symlink
         self.directory = directory
+        self.junction = False
         self.symlink_target_error = symlink_target_error
         self.metadata_error = metadata_error
 
@@ -351,6 +352,9 @@ class _FakeDirectoryEntry:
         if self.metadata_error:
             raise PermissionError("synthetic metadata failure")
         return self.symlink
+
+    def is_junction(self) -> bool:
+        return self.junction
 
     def is_dir(self, *, follow_symlinks: bool = True) -> bool:
         if self.symlink_target_error:
@@ -440,11 +444,9 @@ def test_descriptor_open_rejects_a_changed_directory_identity(
         actual = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    changed = SimpleNamespace(
-        st_mode=actual.st_mode,
-        st_dev=actual.st_dev,
-        st_ino=actual.st_ino + 1,
-    )
+    changed_values = list(actual)
+    changed_values[1] = actual.st_ino + 1
+    changed = os.stat_result(changed_values)
     monkeypatch.setattr(discovery.os, "fstat", lambda _descriptor: changed)
 
     with pytest.raises(OSError, match="identity changed"):
@@ -507,3 +509,21 @@ def test_path_fallback_rejects_mismatched_parent_snapshot(
 
     with pytest.raises(OSError, match="identity changed"):
         discovery._read_directory(root, (actual[0], actual[1] + 1), root)
+
+
+def test_directory_junction_is_never_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    entry = _FakeDirectoryEntry("linked-workspace", directory=True)
+    entry.junction = True
+    monkeypatch.setattr(discovery.os, "scandir", lambda _path: _FakeScandir([entry]))
+
+    is_package, children, issues = discovery._read_directory(
+        root, discovery._identity(root.stat()), root,
+    )
+
+    assert not is_package
+    assert children == []
+    assert [item.code for item in issues] == ["DISCOVERY_JUNCTION_DIRECTORY"]
