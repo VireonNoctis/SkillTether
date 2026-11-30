@@ -227,3 +227,14 @@ These checks establish structural, filesystem-boundary, and regression behavior;
 - **Approval integrity:** the semantic-model fingerprint is part of immutable report evidence. Approval verifies a signed report before loading optional model weights and reruns the same model analysis; model content changes invalidate the report evidence.
 - **Regression coverage:** APSW tests exercise legacy migration/rollback, strict schema, append-only triggers, integrity and online backups. Semantic tests exercise safe model-directory fingerprinting, NLI finding creation, positive-score hard negatives, and analyzer/fingerprint pairing. These are integration tests, not evidence that a selected model achieves translation accuracy.
 - **Remaining validation:** the current PR head must pass all six Python 3.13/3.14 × Ubuntu/macOS/Windows jobs, pinned Agent Skills reference conformance, and repository health. Report those results against the final documentation-inclusive commit before merging.
+
+
+## Final PR #8 continuation verification (2026-11-30)
+
+Documentation-inclusive PR head: `fb16ec233250e84cd99c0ff0bc721b71e91659f9`.
+
+- **SkillTether CI:** [run #1046](https://github.com/VireonNoctis/SkillTether/actions/runs/46429505483) completed successfully. All six Python 3.13/3.14 × Ubuntu/macOS/Windows test jobs passed, as did the pinned `skills-ref@v0.0.1` reference-conformance job.
+- **Repository health:** [run #293](https://github.com/VireonNoctis/SkillTether/actions/runs/46429505456) completed successfully.
+- **APSW history coverage:** regression tests cover migration preservation, invalid-row rollback, STRICT schema/application IDs, append-only triggers, privacy boundaries, integrity checks, online backup, and non-overwrite behavior.
+- **Optional NLI coverage:** regression tests cover local model directory constraints/fingerprinting, Windows/POSIX file identity handling, analyzer/fingerprint pairing, divergence findings, and the negative case that a high model score cannot remove critical human review. CI does not download the optional PyTorch stack or make claims about any chosen model's multilingual accuracy.
+- These checks apply to the PR #8 branch, not the default branch. The semantic analyzer remains optional and advisory; deterministic validation and explicit human approval remain authoritative.
