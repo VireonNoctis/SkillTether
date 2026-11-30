@@ -309,3 +309,197 @@ def test_recursive_validation_json_conforms_to_versioned_schema(
     assert status == 1
     Draft202012Validator.check_schema(batch_schema)
     Draft202012Validator(batch_schema, registry=registry).validate(report)
+
+
+def test_identity_falls_back_to_device_when_inode_is_unavailable() -> None:
+    from types import SimpleNamespace
+
+    assert discovery._same_identity(
+        SimpleNamespace(st_dev=7, st_ino=0),
+        SimpleNamespace(st_dev=7, st_ino=23),
+    )
+    assert not discovery._same_identity(
+        SimpleNamespace(st_dev=7, st_ino=0),
+        SimpleNamespace(st_dev=8, st_ino=23),
+    )
+
+
+def test_relative_path_uses_safe_basename_outside_discovery_root(tmp_path: Path) -> None:
+    root = tmp_path / "workspace"
+    path = tmp_path / "outside" / "skill"
+
+    assert discovery._relative_path(path, root) == "skill"
+
+
+class _FakeDirectoryEntry:
+    def __init__(
+        self,
+        name: str,
+        *,
+        symlink: bool = False,
+        directory: bool = False,
+        symlink_target_error: bool = False,
+        metadata_error: bool = False,
+    ) -> None:
+        self.name = name
+        self.symlink = symlink
+        self.directory = directory
+        self.symlink_target_error = symlink_target_error
+        self.metadata_error = metadata_error
+
+    def is_symlink(self) -> bool:
+        if self.metadata_error:
+            raise PermissionError("synthetic metadata failure")
+        return self.symlink
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        if self.symlink_target_error:
+            raise PermissionError("synthetic unresolved target")
+        return self.directory
+
+
+class _FakeScandir:
+    def __init__(self, entries) -> None:
+        self.entries = entries
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def __iter__(self):
+        return iter(self.entries)
+
+
+def test_unresolved_symlink_target_is_reported_without_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    entry = _FakeDirectoryEntry(
+        "unknown-link", symlink=True, symlink_target_error=True,
+    )
+    monkeypatch.setattr(discovery.os, "scandir", lambda _path: _FakeScandir([entry]))
+
+    is_package, children, issues = discovery._read_directory(
+        root, discovery._identity(root.stat()), root,
+    )
+
+    assert not is_package
+    assert children == []
+    assert [item.code for item in issues] == ["DISCOVERY_SYMLINK_UNRESOLVED"]
+
+
+def test_directory_entry_changed_to_a_file_is_not_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "changed").write_text("not a directory", encoding="utf-8")
+    entry = _FakeDirectoryEntry("changed", directory=True)
+    monkeypatch.setattr(discovery.os, "scandir", lambda _path: _FakeScandir([entry]))
+
+    is_package, children, issues = discovery._read_directory(
+        root, discovery._identity(root.stat()), root,
+    )
+
+    assert not is_package
+    assert children == []
+    assert [item.code for item in issues] == ["DISCOVERY_ENTRY_CHANGED"]
+
+
+def test_unreadable_directory_entry_is_explicit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    entry = _FakeDirectoryEntry("unreadable", metadata_error=True)
+    monkeypatch.setattr(discovery.os, "scandir", lambda _path: _FakeScandir([entry]))
+
+    _is_package, _children, issues = discovery._read_directory(
+        root, discovery._identity(root.stat()), root,
+    )
+
+    assert [item.code for item in issues] == ["DISCOVERY_ENTRY_UNREADABLE"]
+
+
+def test_descriptor_open_rejects_a_changed_directory_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    if os.name == "nt" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        pytest.skip("POSIX no-follow directory descriptors are unavailable")
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    actual = os.fstat(os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+    changed = SimpleNamespace(
+        st_mode=actual.st_mode,
+        st_dev=actual.st_dev,
+        st_ino=actual.st_ino + 1,
+    )
+    monkeypatch.setattr(discovery.os, "fstat", lambda _descriptor: changed)
+
+    with pytest.raises(OSError, match="identity changed"):
+        discovery._read_directory(root, discovery._identity(actual), root)
+
+
+def test_path_fallback_enumerates_directories_and_checks_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.setattr(discovery.os, "name", "nt")
+
+    is_package, children, issues = discovery._read_directory(
+        root, discovery._identity(root.stat()), root,
+    )
+
+    assert not is_package
+    assert children == []
+    assert issues == []
+
+
+def test_path_fallback_rejects_identity_change_during_enumeration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    original_lstat = discovery.os.lstat
+    calls = 0
+
+    def changed_after_scan(path):
+        nonlocal calls
+        metadata = original_lstat(path)
+        if path == root:
+            calls += 1
+            if calls == 2:
+                return SimpleNamespace(
+                    st_mode=metadata.st_mode,
+                    st_dev=metadata.st_dev,
+                    st_ino=metadata.st_ino + 1,
+                )
+        return metadata
+
+    monkeypatch.setattr(discovery.os, "lstat", changed_after_scan)
+    monkeypatch.setattr(discovery.os, "name", "nt")
+
+    with pytest.raises(OSError, match="identity changed"):
+        discovery._read_directory(root, discovery._identity(original_lstat(root)), root)
+
+
+def test_path_fallback_rejects_mismatched_parent_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    actual = discovery._identity(root.stat())
+    monkeypatch.setattr(discovery.os, "name", "nt")
+
+    with pytest.raises(OSError, match="identity changed"):
+        discovery._read_directory(root, (actual[0], actual[1] + 1), root)
