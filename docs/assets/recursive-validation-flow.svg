@@ -79,6 +79,6 @@
 
   <path d="M224 260H1392" fill="none" stroke="#D3D7DE" stroke-width="1" stroke-dasharray="4 5"/>
   <text x="24" y="264" fill="#B44A31" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="1.1">FAIL CLOSED</text>
-  <text x="224" y="288" fill="#525B68" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">Directory symlink skipped · unreadable entry · discovery depth or count limit · no package found</text>
+  <text x="224" y="288" fill="#525B68" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">Directory symlink/junction skipped · unreadable entry · discovery depth or count limit · no package found</text>
   <text x="24" y="324" fill="#7B8491" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">No referenced scripts are executed. Source files are inspected, never rewritten.</text>
 </svg>
