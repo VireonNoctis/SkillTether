@@ -96,18 +96,26 @@ def fingerprint_model_directory(model_directory: str | Path) -> tuple[Path, str]
                 raise ValueError(
                     f"Unable to recheck semantic model file ({exc.__class__.__name__})"
                 ) from None
-            path_identity_changed = (
-                not stat.S_ISREG(current_path.st_mode)
-                or current_path.st_dev != observed.st_dev
-                or current_path.st_ino != observed.st_ino
-            )
-            # Windows' fstat file identity can differ from path-stat identity on
-            # some supported runner/filesystem combinations. Compare the current
-            # no-follow path identity to the original snapshot there, while POSIX
-            # also verifies the opened descriptor identity.
-            descriptor_identity_changed = os.name != "nt" and (
-                actual.st_dev != observed.st_dev or actual.st_ino != observed.st_ino
-            )
+            if os.name == "nt":
+                # Windows directory-entry, path-stat, and handle inode values are
+                # not consistently comparable on all supported filesystems. Use
+                # no-follow type/size/timestamps to detect a changed path there.
+                path_identity_changed = (
+                    not stat.S_ISREG(current_path.st_mode)
+                    or current_path.st_size != observed.st_size
+                    or current_path.st_mtime_ns != observed.st_mtime_ns
+                    or current_path.st_ctime_ns != observed.st_ctime_ns
+                )
+                descriptor_identity_changed = False
+            else:
+                path_identity_changed = (
+                    not stat.S_ISREG(current_path.st_mode)
+                    or current_path.st_dev != observed.st_dev
+                    or current_path.st_ino != observed.st_ino
+                )
+                descriptor_identity_changed = (
+                    actual.st_dev != observed.st_dev or actual.st_ino != observed.st_ino
+                )
             if (
                 path_identity_changed
                 or not stat.S_ISREG(actual.st_mode)
