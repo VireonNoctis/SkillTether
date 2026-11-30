@@ -570,11 +570,8 @@ def test_batch_report_rejects_counts_that_do_not_match_package_statuses() -> Non
 
     inconsistent = deepcopy(payload)
     inconsistent["packages"][0]["status"] = "fail"
-    inconsistent["summary"]["passed"] = 0
-    inconsistent["summary"]["failed"] = 1
-    inconsistent["summary"]["exit_code"] = 1
 
-    with pytest.raises(ValidationError, match="failed count must match package statuses"):
+    with pytest.raises(ValidationError, match="passed count must match package statuses"):
         ValidationBatchReport.model_validate(inconsistent)
 
 
